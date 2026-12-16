@@ -61,16 +61,51 @@ function activeTab(cb) {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => cb(tabs[0]));
 }
 
+function isInjectable(tab) {
+  if (!tab || !tab.url) return false;
+  return /^(https?|file|chrome-extension):/i.test(tab.url);
+}
+
+// Send to the content script; if it is not there yet (page loaded before the
+// extension was installed, or static registration missed), inject on demand
+// and retry once. Returns false when the tab simply cannot host the script.
+function sendToTab(payload, done) {
+  activeTab((tab) => {
+    if (!isInjectable(tab)) {
+      done(false, 'not-injectable');
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, payload, (resp) => {
+      if (!chrome.runtime.lastError) {
+        done(true);
+        return;
+      }
+      chrome.scripting.executeScript(
+        { target: { tabId: tab.id }, files: ['content.js'] },
+        () => {
+          if (chrome.runtime.lastError) {
+            done(false, 'inject-failed: ' + chrome.runtime.lastError.message);
+            return;
+          }
+          chrome.tabs.sendMessage(tab.id, payload, () => {
+            if (chrome.runtime.lastError) {
+              done(false, 'send-failed: ' + chrome.runtime.lastError.message);
+              return;
+            }
+            done(true);
+          });
+        },
+      );
+    });
+  });
+}
+
 function push(msgExtra) {
   const s = readSettings();
   chrome.storage.local.set({ vuarbit: s });
   const payload = { kind: 'vuarbit', type: 'apply', settings: s, ...msgExtra };
-  activeTab((tab) => {
-    if (!tab || tab.id == null) return;
-    chrome.tabs.sendMessage(tab.id, payload, () => {
-      // Content script may not exist on internal pages; ignore.
-      void chrome.runtime.lastError;
-    });
+  sendToTab(payload, (ok, err) => {
+    if (!ok) $('status').textContent = 'Page cannot be filtered: ' + err;
   });
 }
 
@@ -85,18 +120,22 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   $('capture').addEventListener('click', () => {
-    const s = readSettings();
     $('status').textContent = 'Capturing…';
-    activeTab((tab) => {
-      if (!tab || tab.id == null) return;
-      chrome.tabs.sendMessage(tab.id, { kind: 'vuarbit', type: 'capture' }, () => {
-        if (chrome.runtime.lastError) {
-          $('status').textContent = 'No injectable page here (chrome://, store pages).';
-          return;
-        }
-        $('status').textContent = 'Overlay shown. Click or Esc to exit.';
-      });
+    sendToTab({ kind: 'vuarbit', type: 'capture' }, (ok, err) => {
+      if (!ok) {
+        $('status').textContent = err === 'not-injectable'
+          ? 'Open a normal website first (https://…). Browser-internal pages cannot be filtered.'
+          : 'Capture failed: ' + err;
+        return;
+      }
+      $('status').textContent = 'Overlay shown. Click or Esc to exit.';
     });
-    void s;
+  });
+
+  // Warn up front when the current tab is not filterable.
+  activeTab((tab) => {
+    if (!isInjectable(tab)) {
+      $('status').textContent = 'Current tab is a browser-internal page. Open a normal website to use the overlay.';
+    }
   });
 });

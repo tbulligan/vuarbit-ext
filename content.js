@@ -377,34 +377,41 @@ function applyAll() {
   }
 }
 
-chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg || msg.kind !== 'vuarbit') return;
-  if (msg.type === 'apply') {
-    settings = { ...DEFAULT_SETTINGS, ...msg.settings };
-    applyAll();
-    if (settings.enabled && settings.mode === 'freeze' && msg.autocapture) {
+// Guard against double injection: the popup may inject this file on demand
+// (chrome.scripting) even when the static content_scripts registration exists.
+if (!window.__vuarbitLoaded) {
+  window.__vuarbitLoaded = true;
+
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (!msg || msg.kind !== 'vuarbit') return;
+    if (msg.type === 'apply') {
+      settings = { ...DEFAULT_SETTINGS, ...msg.settings };
+      applyAll();
+      if (settings.enabled && settings.mode === 'freeze' && msg.autocapture) {
+        captureAndFreeze();
+      }
+    } else if (msg.type === 'capture') {
       captureAndFreeze();
     }
-  } else if (msg.type === 'capture') {
-    captureAndFreeze();
-  }
-});
+  });
 
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && freezeActive) exitFreeze();
-});
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && freezeActive) exitFreeze();
+  });
 
-window.addEventListener('resize', () => {
-  if (freezeActive) {
-    const c = document.getElementById('vuarbit-overlay');
-    if (c) resizeCanvas(c);
-  }
-});
+  window.addEventListener('resize', () => {
+    if (freezeActive) {
+      const c = document.getElementById('vuarbit-overlay');
+      if (c) resizeCanvas(c);
+    }
+  });
+}
 
-// Pull saved settings once on load so a reloaded page respects the stored state.
+// Always (re)apply, even on re-injection, so a freshly injected tab picks up
+// the stored state immediately.
 chrome.storage.local.get('vuarbit', (stored) => {
   if (stored && stored.vuarbit) {
     settings = { ...DEFAULT_SETTINGS, ...stored.vuarbit };
-    applyAll();
   }
+  applyAll();
 });
