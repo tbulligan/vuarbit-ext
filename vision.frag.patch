@@ -82,7 +82,7 @@
      vec3 acc = vec3(0.0);
      float wSum = 0.0;
 -    const int MAX_TAPS = 16;
--    int tapCount = fineBlurUV > 0.0035 ? 16 : 12;
+-    int tapCount = (fineBlurUV + astBlurUV) > 0.0035 ? 16 : 12;
 -    float fTaps = float(tapCount);
 +    const int TAPS = 24;
      float bokehFlat = smoothstep(0.15, 0.40, depthCocShare);
@@ -94,8 +94,8 @@
 +      float r = sqrt((fi + 0.5) / float(TAPS));
        float theta = fi * 2.39996323 + angleSeed;
        vec2 disk = vec2(cos(theta), sin(theta)) * r;
-       vec2 off = (disk * slitAspect) * fineBlurUV + astDir * (disk.x * astBlurUV) + perpDir * (disk.y * astBlurUV * 0.25) + vec2(disk.x * motionSmearUV, 0.0);
-@@ -291,65 +275,73 @@
+       float dAst = dot(disk, astDir);
+@@ -294,65 +278,73 @@
    }
  
    if (heavyBlurMix > 0.005) {
@@ -127,7 +127,7 @@
 -  // Subtle directional 123-deg astigmatism micro-edge artifact (damped when heavy +13 D blur already dominates)
 +  // [vuarbit-ext] Directional astigmatism meridional ghost along axis (damped when heavy blur dominates)
    if (heavyBlurMix < 0.85 && astBlurUV > 0.0001) {
-     vec2 astEdgeOff = astDir * astBlurUV * invAspect;
+     vec2 astEdgeOff = astDir * astBlurUV * slitAspect * invAspect;
      vec3 astGhost = 0.5 * (
        texture2D(tColorOD, clamp(baseUv + astEdgeOff, vec2(0.001), vec2(0.999))).rgb +
        texture2D(tColorOD, clamp(baseUv - astEdgeOff, vec2(0.001), vec2(0.999))).rgb
@@ -146,7 +146,7 @@
 -    // 1. Continuous IGN-jittered directional astigmatic light streaks along meridian (outer tail uses tBlurOD -> zero dotted headlights)
 -    const int STREAK_STEPS = 8;
 -    for (int s = 0; s < STREAK_STEPS; s++) {
--      float t = (float(s) + 0.35 + jitter * 0.65) / float(STREAK_STEPS);
+-      float t = (float(s) + jitter) / float(STREAK_STEPS);
 -      float rad = 0.0025 + t * t * 0.036;
 -      float w = exp(-t * 2.45) * 0.072;
 -      vec2 dA = astDir * rad * invAspect;
@@ -173,7 +173,7 @@
 +      // 1. Continuous IGN-jittered directional astigmatic light streaks along meridian (outer tail uses tBlurOD -> zero dotted headlights)
 +      const int STREAK_STEPS = 8;
 +      for (int s = 0; s < STREAK_STEPS; s++) {
-+        float t = (float(s) + 0.35 + jitter * 0.65) / float(STREAK_STEPS);
++        float t = (float(s) + jitter) / float(STREAK_STEPS);
 +        float rad = 0.0025 + t * t * 0.036;
 +        float w = exp(-t * 2.45) * 0.072;
 +        vec2 dA = astDir * rad * invAspect;
@@ -212,7 +212,7 @@
    }
  
    col += sampleIolHalo(baseUv, iolHalo, false);
-@@ -398,34 +390,37 @@
+@@ -401,34 +393,37 @@
      }
    }
  
@@ -225,7 +225,7 @@
 -    vec3 flareOS = vec3(0.0);
 -    const int OS_STREAKS = 8;
 -    for (int s = 0; s < OS_STREAKS; s++) {
--      float t = (float(s) + 0.35 + jitter * 0.65) / float(OS_STREAKS);
+-      float t = (float(s) + jitter) / float(OS_STREAKS);
 -      float rad = 0.0025 + t * t * 0.036;
 -      float w = exp(-t * 2.4) * 0.078;
 -      vec2 dA = astDirOS * rad * invAspect;
@@ -253,7 +253,7 @@
 +      vec3 flareOS = vec3(0.0);
 +      const int OS_STREAKS = 8;
 +      for (int s = 0; s < OS_STREAKS; s++) {
-+        float t = (float(s) + 0.35 + jitter * 0.65) / float(OS_STREAKS);
++        float t = (float(s) + jitter) / float(OS_STREAKS);
 +        float rad = 0.0025 + t * t * 0.036;
 +        float w = exp(-t * 2.4) * 0.078;
 +        vec2 dA = astDirOS * rad * invAspect;
@@ -274,7 +274,7 @@
    }
  
    col += sampleIolHalo(baseUv, iolHaloOS, uHasNonDomRT > 0.5);
-@@ -493,6 +488,8 @@
+@@ -496,6 +491,8 @@
      linCol = mix(linCol, wideScatter, scatterMix);
      linCol = mix(linCol, vec3(scatterLuma), uCataract * 0.30);
      linCol += wideScatter * (0.28 * uCataract + 0.42 * glareBoost) + polyGhost;
@@ -283,7 +283,7 @@
      linCol *= exp(-uCataract * vec3(0.06, 0.24, 0.78));
    }
  
-@@ -528,6 +525,8 @@
+@@ -531,6 +528,8 @@
      linCol += wideAlb * transillumTint * (0.45 * brightScatter * effAlb + 0.35 * veilDrive);
      // Faint iris-transillumination floor only in genuinely bright daylight or blinding direct glare (scaled by local + env brightness)
      linCol += transillumTint * (brightEnv * 0.055 + directGlare * brightScatter * 0.08) * effAlb;
@@ -292,7 +292,7 @@
    }
  
    // 3. Wet AMD (Taylor 2018): retinal-locked central perceptual missing/blur fill-in & contrast drop (no clichéd black disk until end-stage scar)
-@@ -600,7 +599,8 @@
+@@ -603,7 +602,8 @@
      float blotch = 0.0;
      float edema = 0.0;
      float vitFloat = 0.0;
@@ -302,7 +302,7 @@
      for (int k = 0; k < 7; k++) {
        float fk = float(k);
        vec2 c = vec2(
-@@ -748,12 +748,20 @@
+@@ -751,12 +751,20 @@
  }
  
  void main() {
@@ -324,7 +324,7 @@
    vec2 sampleUv = vUv;
    vec3 col = vec3(0.0);
    float retinalVis = 1.0;
-@@ -922,7 +930,10 @@
+@@ -925,7 +933,10 @@
    // Prentice's rule (Delta = c * D): off-axis gaze behind high-power spectacle lenses bends rays proportionally
    vec2 prenticeShift = uEyeOffset * clamp(uEffLensPowerD / 13.0, -0.85, 1.35) * 0.14 * inLens;
  
@@ -336,7 +336,7 @@
    float scotomaBand = 0.0;
    vec2 radialDir = rLen > 1e-4 ? (pOpt / rLen) : vec2(0.0);
  
-@@ -1063,7 +1074,7 @@
+@@ -1067,7 +1078,7 @@
      vec2 astDirOD = eyeIsAphakic > 0.5 ? aphakicAstDir : conoidDir;
      float astBlurOD = eyeIsAphakic > 0.5
        ? (mix(0.011, 0.0010 + inNonDomOnly * 0.0010 + periphFactor * 0.0032, inLens) + decomp * 0.0014) * aphakicAstScale * (1.0 - 0.40 * sq)
@@ -345,7 +345,7 @@
      float pupilHoaBoost = 1.0 + dimness * 0.75;
      float iolHaloOD = uIolHalo * (0.18 + 0.82 * smoothstep(0.08, 0.88, dimness));
      float hoaOD = (eyeIsAphakic > 0.5
-@@ -1183,7 +1194,7 @@
+@@ -1187,7 +1198,7 @@
      // Low-acuity contrast compression (pivot anchored to local brightness so dark scenes never brighten!) + luminance-gated scotopic rod shift
      float colLuma = dot(colOD, vec3(0.299, 0.587, 0.114));
      float nonBlack = smoothstep(0.004, 0.06, colLuma);
