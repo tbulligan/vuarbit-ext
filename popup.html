@@ -1,0 +1,72 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body { width: 300px; margin: 0; padding: 12px 14px; font: 13px/1.45 system-ui, sans-serif;
+         background: #14161a; color: #e8e6e1; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+  label.row span.name { flex: 1; }
+  input[type=range] { flex: 1.4; accent-color: #d9a441; }
+  output { width: 34px; text-align: right; font-variant-numeric: tabular-nums; color: #b9b4a8; }
+  select, button { background: #23262c; color: #e8e6e1; border: 1px solid #3a3e46; border-radius: 6px;
+                   padding: 4px 8px; font: inherit; }
+  button { cursor: pointer; width: 100%; margin-top: 8px; }
+  button:hover { background: #2d3138; }
+  fieldset { border: 1px solid #3a3e46; border-radius: 8px; margin: 8px 0; padding: 6px 10px; }
+  legend { padding: 0 4px; color: #b9b4a8; }
+  .modes { display: flex; gap: 12px; margin: 4px 0 8px; }
+  .modes label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  #status { min-height: 16px; margin-top: 6px; font-size: 11px; color: #8f97a3; }
+  .hint { font-size: 11px; color: #8f97a3; margin: 2px 0 0; }
+</style>
+</head>
+<body>
+<h1>Vuarbit Vision Overlay</h1>
+
+<label class="row"><span class="name"><b>Enabled</b></span>
+  <input type="checkbox" id="enabled"></label>
+
+<div class="modes">
+  <label><input type="radio" name="mode" value="freeze"> Freeze (real shader)</label>
+  <label><input type="radio" name="mode" value="realtime"> Realtime (CSS)</label>
+</div>
+
+<fieldset>
+  <legend>Conditions (0–100%)</legend>
+  <label class="row"><span class="name">Glaucoma</span><input type="range" id="glaucoma" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Macular AMD</span><input type="range" id="amd" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Cataract</span><input type="range" id="cataract" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Diabetic retinopathy</span><input type="range" id="dr" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Retinitis pigmentosa</span><input type="range" id="rp" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Ocular albinism</span><input type="range" id="albinism" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">CVD type</span>
+    <select id="cvdType">
+      <option value="none">None</option>
+      <option value="deutan">Deuteranopia</option>
+      <option value="protan">Protanopia</option>
+      <option value="tritan">Tritanopia</option>
+      <option value="achromatopsia">Achromatopsia</option>
+    </select></label>
+  <label class="row"><span class="name">CVD severity</span><input type="range" id="cvdSeverity" min="0" max="100" step="1"><output></output></label>
+</fieldset>
+
+<fieldset id="freezeOnly">
+  <legend>Freeze mode extras</legend>
+  <label class="row"><span class="name">Diplopia</span><input type="range" id="diplopia" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Oscillopsia (MLN)</span><input type="checkbox" id="oscillopsia"></label>
+  <button id="capture">Capture page now</button>
+  <p class="hint">Captures the visible page, filters it with the real Vuarbit shader. Click or press Esc on the overlay to exit.</p>
+</fieldset>
+
+<fieldset id="realtimeOnly">
+  <legend>Realtime mode extras</legend>
+  <label class="row"><span class="name">Blur (px)</span><input type="range" id="blurPx" min="0" max="8" step="0.5"><output></output></label>
+  <p class="hint">Realtime mode approximates conditions with CSS. Diplopia, halos and floaters need freeze mode.</p>
+</fieldset>
+
+<div id="status"></div>
+<script src="popup.js"></script>
+</body>
+</html>
