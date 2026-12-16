@@ -74,8 +74,16 @@ float linearizeDepth(float d) {
   return (2.0 * uNear * uFar) / max(0.0001, (uFar + uNear - ndc * (uFar - uNear)));
 }
 
-// Gamut-preserving Stephen Hill ACES Filmic tone mapping + IEC sRGB encoding (calibrated for linear classroom HDR)
+// [vuarbit-ext] BYPASSED for the page overlay: the extension feeds an already
+// display-referred page capture, not linear classroom HDR. Running the vendored
+// ACES + sRGB encode re-gammas every activated profile (mid-gray 128 -> 161),
+// so no condition could be "pure". Pass page values through untouched: the
+// pathologies now act directly on the captured display values and an
+// unaffected region stays bit-identical to the source. Original Hill-ACES
+// body kept below the early return for upstream reference.
 vec3 linearToDisplay(vec3 lin) {
+  return clamp(lin, 0.0, 1.0);
+#if 0
   mat3 inMat = mat3(
     vec3(0.59719, 0.07600, 0.02840),
     vec3(0.35458, 0.90834, 0.13383),
@@ -93,10 +101,16 @@ vec3 linearToDisplay(vec3 lin) {
   vec3 lo = mapped * 12.92;
   vec3 hi = 1.055 * pow(mapped, vec3(1.0 / 2.4)) - 0.055;
   return mix(lo, hi, step(vec3(0.0031308), mapped));
+#endif
 }
 
-// Inverse IEC sRGB + Hill ACES so physical spectacle hardware composites in linear space before ocular pathologies
+// [vuarbit-ext] BYPASSED to pair with the neutralized linearToDisplay above:
+// with the page pipeline running display-referred, spectacle-hardware
+// composites stay in the same space instead of being ACES-inverted into it.
+// Original inverse body kept below the early return for upstream reference.
 vec3 displayToLinear(vec3 disp) {
+  return clamp(disp, 0.0, 1.0);
+#if 0
   vec3 c = clamp(disp, 0.0, 0.98);
   vec3 lo = c / 12.92;
   vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
@@ -106,6 +120,7 @@ vec3 displayToLinear(vec3 disp) {
   vec3 C = -(0.000090537 + 0.238081 * y);
   vec3 v = (-B + sqrt(max(vec3(0.0), B * B - 4.0 * A * C))) / (2.0 * A);
   return max(vec3(0.0), v) / max(uExposure * 0.95, 0.25);
+#endif
 }
 
 float ign(vec2 p) {

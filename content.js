@@ -43,6 +43,8 @@ let glProgram = null;
 let uniformLocs = null;
 let texColor = null;
 let texDepth = null;
+let texBlur = null;
+let blurCanvas = null;
 let rafId = 0;
 let t0 = 0;
 
@@ -165,8 +167,22 @@ function initGL(canvas) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
 
+    // [vuarbit-ext] tBlurOD gets its own genuinely blurred texture (unit 2).
+    // The shader's filling-in / scatter taps sample it with small UV offsets
+    // expecting a blurred image; sharing the sharp capture made every offset
+    // tap a visible displaced copy (ghost double-images, e.g. glaucoma).
+    texBlur = gl.createTexture();
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, texBlur);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE,
+      new Uint8Array([128, 128, 128, 255]));
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
     if (uniformLocs.tColorOD) gl.uniform1i(uniformLocs.tColorOD, 0);
-    if (uniformLocs.tBlurOD) gl.uniform1i(uniformLocs.tBlurOD, 0);
+    if (uniformLocs.tBlurOD) gl.uniform1i(uniformLocs.tBlurOD, 2);
     if (uniformLocs.tDepthOD) gl.uniform1i(uniformLocs.tDepthOD, 1);
     if (uniformLocs.tColorNonDom) gl.uniform1i(uniformLocs.tColorNonDom, 0);
     if (uniformLocs.tDepthNonDom) gl.uniform1i(uniformLocs.tDepthNonDom, 1);
@@ -192,9 +208,7 @@ function applyShaderSettings() {
 
   setF('uGlaucoma', s.glaucoma);
   setF('uAmd', s.amd);
-  // Cap below the mature-cataract convergence (lpMix kicks in at 0.84): the
-  // 8-tap diffuse-light collapse turns a flat page into an unreadable smear.
-  setF('uCataract', Math.min(s.cataract, 0.84));
+  setF('uCataract', s.cataract);
   setF('uDiabeticRetinopathy', s.dr);
   setF('uRetinitisPigmentosa', s.rp);
   setF('uAlbinism', s.albinism);
@@ -278,6 +292,23 @@ function captureAndFreeze(done) {
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, texColor);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      // [vuarbit-ext] 1/32-resolution downscale feeds tBlurOD (unit 2): the
+      // pre-blurred source the shader's offset taps expect. Soft enough that
+      // filling-in reads as perception instead of a doubled image.
+      if (!blurCanvas) blurCanvas = document.createElement('canvas');
+      const bw = Math.max(1, Math.round(img.width / 32));
+      const bh = Math.max(1, Math.round(img.height / 32));
+      if (blurCanvas.width !== bw || blurCanvas.height !== bh) {
+        blurCanvas.width = bw;
+        blurCanvas.height = bh;
+      }
+      const bctx = blurCanvas.getContext('2d');
+      bctx.imageSmoothingEnabled = true;
+      bctx.imageSmoothingQuality = 'high';
+      bctx.drawImage(img, 0, 0, bw, bh);
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, texBlur);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, blurCanvas);
       canvas.style.display = 'block';
       freezeActive = true;
       t0 = performance.now();
