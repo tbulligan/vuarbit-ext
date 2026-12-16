@@ -1,77 +1,138 @@
 // Vuarbit Vision Overlay — popup logic.
-// Sliders are 0-100; shader uniforms are 0-1, so divide by 100 when sending.
 
-const DEFAULTS = {
-  enabled: false,
-  mode: 'freeze',
-  blurPx: 0,
-  glaucoma: 0,
-  amd: 0,
-  cataract: 0,
-  dr: 0,
-  rp: 0,
-  albinism: 0,
-  cvdType: 'none',
-  cvdSeverity: 0,
-  diplopia: 0,
-  oscillopsia: false,
-};
+const {
+  DEFAULT_SETTINGS,
+  PRESETS,
+  formatSnellen,
+  sanitizeSettings,
+  applyPreset,
+  detectPresetId,
+  extractHost,
+  isHostPaused,
+  toggleHostPaused,
+  isInjectableUrl,
+} = globalThis.__vuarbitShared;
 
-const SLIDERS = ['glaucoma', 'amd', 'cataract', 'dr', 'rp', 'albinism', 'cvdSeverity', 'diplopia'];
+const PCT_SLIDERS = [
+  'acuityLoss', 'glaucoma', 'amd', 'cataract', 'dr', 'rp',
+  'albinism', 'floaters', 'cvdSeverity', 'diplopia',
+];
 const $ = (id) => document.getElementById(id);
 
-function readSettings() {
-  const s = { ...DEFAULTS };
+let saveTimer = 0;
+let lastCvdType = 'none';
+let currentHost = '';
+let currentPausedHosts = [];
+
+function selectedMode() {
+  const checked = document.querySelector('input[name=mode]:checked');
+  return checked ? checked.value : DEFAULT_SETTINGS.mode;
+}
+
+function populatePresets() {
+  const sel = $('preset');
+  const addOpt = (value, text) => {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = text;
+    sel.appendChild(o);
+  };
+  addOpt('none', 'None (clear)');
+  for (const p of PRESETS) addOpt(p.id, p.label);
+  addOpt('custom', 'Custom');
+}
+
+function readSettings(changedId) {
+  const s = { ...DEFAULT_SETTINGS, pausedHosts: currentPausedHosts };
   s.enabled = $('enabled').checked;
-  s.mode = document.querySelector('input[name=mode]:checked').value;
-  s.blurPx = parseFloat($('blurPx').value);
+  s.mode = selectedMode();
+  s.astigmatismD = parseFloat($('astigmatismD').value) || 0;
+  s.astigmatismAxis = parseInt($('astigmatismAxis').value, 10) || 0;
   s.cvdType = $('cvdType').value;
   s.oscillopsia = $('oscillopsia').checked;
-  for (const k of SLIDERS) s[k] = parseInt($(k).value, 10) / 100;
-  return s;
-}
+  for (const k of PCT_SLIDERS) s[k] = (parseInt($(k).value, 10) || 0) / 100;
 
-function writeSettings(s) {
-  $('enabled').checked = !!s.enabled;
-  document.querySelector(`input[name=mode][value=${s.mode}]`).checked = true;
-  $('blurPx').value = s.blurPx;
-  $('cvdType').value = s.cvdType;
-  $('oscillopsia').checked = !!s.oscillopsia;
-  for (const k of SLIDERS) $(k).value = Math.round((s[k] || 0) * 100);
-  syncOutputs();
-  syncModeVisibility();
-}
-
-function syncOutputs() {
-  for (const k of SLIDERS) {
-    const out = $(k).parentElement.querySelector('output');
-    if (out) out.textContent = $(k).value;
+  if (changedId === 'cvdSeverity' && s.cvdSeverity > 0 && s.cvdType === 'none') {
+    s.cvdType = 'deutan';
+    $('cvdType').value = 'deutan';
+  } else if (changedId === 'cvdType') {
+    if (s.cvdType !== 'none' && s.cvdSeverity === 0) {
+      s.cvdSeverity = 1;
+      $('cvdSeverity').value = '100';
+    } else if (s.cvdType === 'none' && lastCvdType !== 'none') {
+      s.cvdSeverity = 0;
+      $('cvdSeverity').value = '0';
+    }
   }
-  const b = $('blurPx').parentElement.querySelector('output');
-  if (b) b.textContent = $('blurPx').value;
+  lastCvdType = s.cvdType;
+  return sanitizeSettings(s);
+}
+
+function syncSiteBar(s) {
+  const bar = $('siteBar');
+  if (!currentHost) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const paused = isHostPaused(s, currentHost);
+  bar.classList.toggle('paused', paused);
+  $('siteHost').textContent = paused ? `Paused on ${currentHost}` : `Active on ${currentHost}`;
+  $('pauseSite').textContent = paused ? 'Resume site' : 'Pause site';
+}
+
+function writeSettings(raw) {
+  const s = sanitizeSettings(raw);
+  currentPausedHosts = s.pausedHosts;
+  $('enabled').checked = s.enabled;
+  const radio = document.querySelector(`input[name=mode][value="${s.mode}"]`);
+  if (radio) radio.checked = true;
+  $('astigmatismD').value = s.astigmatismD;
+  $('astigmatismAxis').value = s.astigmatismAxis;
+  $('cvdType').value = s.cvdType;
+  lastCvdType = s.cvdType;
+  $('oscillopsia').checked = s.oscillopsia;
+  for (const k of PCT_SLIDERS) $(k).value = Math.round(s[k] * 100);
+  $('preset').value = detectPresetId(s);
+  syncOutputs(s);
+  syncModeVisibility();
+  syncSiteBar(s);
+}
+
+function syncOutputs(sOpt) {
+  const on = $('enabled').checked;
+  $('masterToggle').classList.toggle('on', on);
+  $('enabledBadge').textContent = on ? 'ON' : 'OFF';
+
+  for (const k of PCT_SLIDERS) {
+    const out = $(k).parentElement.querySelector('output');
+    if (!out) continue;
+    out.textContent = k === 'acuityLoss'
+      ? formatSnellen((parseInt($(k).value, 10) || 0) / 100)
+      : `${$(k).value}%`;
+  }
+  const astD = parseFloat($('astigmatismD').value) || 0;
+  const astOut = $('astigmatismD').parentElement.querySelector('output');
+  if (astOut) astOut.textContent = `${astD.toFixed(2)} D`;
+  const axOut = $('astigmatismAxis').parentElement.querySelector('output');
+  if (axOut) axOut.textContent = `${$('astigmatismAxis').value}°`;
+  $('astigAxisRow').style.display = astD > 0 ? '' : 'none';
+  if (sOpt) $('preset').value = detectPresetId(sOpt);
 }
 
 function syncModeVisibility() {
-  const mode = document.querySelector('input[name=mode]:checked').value;
+  const mode = selectedMode();
   $('freezeOnly').style.display = mode === 'freeze' ? '' : 'none';
   $('realtimeOnly').style.display = mode === 'realtime' ? '' : 'none';
 }
 
 function activeTab(cb) {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => cb(tabs[0]));
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => cb(tabs && tabs[0]));
 }
 
-function isInjectable(tab) {
-  if (!tab || !tab.url) return false;
-  return /^(https?|file|chrome-extension):/i.test(tab.url);
-}
-
-// Send to the content script; if it is not there yet (page loaded before the
-// extension was installed, or static registration missed), inject on demand
-// and retry once. Returns false when the tab simply cannot host the script.
 function sendToTab(payload, done) {
   activeTab((tab) => {
-    if (!isInjectable(tab)) {
+    if (!tab || tab.id == null || !isInjectableUrl(tab.url)) {
       done(false, 'not-injectable');
       return;
     }
@@ -81,7 +142,7 @@ function sendToTab(payload, done) {
         return;
       }
       chrome.scripting.executeScript(
-        { target: { tabId: tab.id }, files: ['content.js'] },
+        { target: { tabId: tab.id }, files: ['shared.js', 'content.js'] },
         () => {
           if (chrome.runtime.lastError) {
             done(false, 'inject-failed: ' + chrome.runtime.lastError.message);
@@ -100,28 +161,97 @@ function sendToTab(payload, done) {
   });
 }
 
-function push(msgExtra) {
-  const s = readSettings();
-  chrome.storage.local.set({ vuarbit: s });
-  const payload = { kind: 'vuarbit', type: 'apply', settings: s, ...msgExtra };
-  sendToTab(payload, (ok, err) => {
-    if (!ok) $('status').textContent = 'Page cannot be filtered: ' + err;
+function push(changedId, immediate = true) {
+  const s = readSettings(changedId);
+  syncOutputs(s);
+  syncModeVisibility();
+  syncSiteBar(s);
+
+  clearTimeout(saveTimer);
+  if (immediate) {
+    chrome.storage.local.set({ vuarbit: s });
+  } else {
+    saveTimer = setTimeout(() => chrome.storage.local.set({ vuarbit: s }), 120);
+  }
+
+  sendToTab({ kind: 'vuarbit', type: 'apply', settings: s }, (ok, err) => {
+    if (!ok) {
+      $('status').textContent = 'Page cannot be filtered: ' + err;
+    } else if (isHostPaused(s, currentHost)) {
+      $('status').textContent = `Paused on ${currentHost}. Click Resume site to re-enable here.`;
+    } else {
+      $('status').textContent = s.enabled ? '' : 'Overlay is OFF — click Vision Overlay above to activate.';
+    }
   });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  populatePresets();
+
   chrome.storage.local.get('vuarbit', (stored) => {
-    writeSettings({ ...DEFAULTS, ...(stored.vuarbit || {}) });
+    writeSettings(stored && stored.vuarbit ? stored.vuarbit : DEFAULT_SETTINGS);
+  });
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.vuarbit && changes.vuarbit.newValue) {
+      writeSettings(changes.vuarbit.newValue);
+    }
+  });
+
+  $('preset').addEventListener('change', () => {
+    const val = $('preset').value;
+    if (val === 'custom') return;
+    const base = readSettings('preset');
+    const next = val === 'none'
+      ? sanitizeSettings({ ...DEFAULT_SETTINGS, enabled: base.enabled, mode: base.mode, pausedHosts: base.pausedHosts })
+      : applyPreset(base, val);
+    writeSettings(next);
+    push('preset', true);
+  });
+
+  $('pauseSite').addEventListener('click', () => {
+    if (!currentHost) return;
+    const next = toggleHostPaused(readSettings('pauseSite'), currentHost);
+    writeSettings(next);
+    push('pauseSite', true);
   });
 
   for (const el of document.querySelectorAll('input, select')) {
-    el.addEventListener('input', () => { syncOutputs(); syncModeVisibility(); push(); });
-    el.addEventListener('change', () => { syncOutputs(); syncModeVisibility(); push(); });
+    if (el.id === 'preset') continue;
+    if (el.type === 'range') {
+      el.addEventListener('input', () => push(el.id, false));
+      el.addEventListener('change', () => push(el.id, true));
+    } else {
+      el.addEventListener('change', () => push(el.id || el.name, true));
+    }
   }
 
+  $('reset').addEventListener('click', () => {
+    const keepMode = selectedMode();
+    const keepEnabled = $('enabled').checked;
+    writeSettings({ ...DEFAULT_SETTINGS, mode: keepMode, enabled: keepEnabled, pausedHosts: currentPausedHosts });
+    push('reset', true);
+  });
+
   $('capture').addEventListener('click', () => {
+    $('enabled').checked = true;
+    const freezeRadio = document.querySelector('input[name=mode][value="freeze"]');
+    if (freezeRadio) freezeRadio.checked = true;
+    let s = readSettings('capture');
+    // Unpause current site automatically when explicitly clicking Capture here.
+    if (isHostPaused(s, currentHost)) {
+      s = toggleHostPaused(s, currentHost);
+      writeSettings(s);
+    } else {
+      syncOutputs(s);
+      syncModeVisibility();
+      syncSiteBar(s);
+    }
+    clearTimeout(saveTimer);
+    chrome.storage.local.set({ vuarbit: s });
+
     $('status').textContent = 'Capturing…';
-    sendToTab({ kind: 'vuarbit', type: 'capture' }, (ok, resp) => {
+    sendToTab({ kind: 'vuarbit', type: 'capture', settings: s }, (ok, resp) => {
       if (!ok) {
         $('status').textContent = resp === 'not-injectable'
           ? 'Open a normal website first (https://…). Browser-internal pages cannot be filtered.'
@@ -136,10 +266,12 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
-  // Warn up front when the current tab is not filterable.
   activeTab((tab) => {
-    if (!isInjectable(tab)) {
+    if (!tab || !isInjectableUrl(tab.url)) {
       $('status').textContent = 'Current tab is a browser-internal page. Open a normal website to use the overlay.';
+      return;
     }
+    currentHost = extractHost(tab.url);
+    syncSiteBar(readSettings('init'));
   });
 });

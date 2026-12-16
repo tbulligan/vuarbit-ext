@@ -74,53 +74,23 @@ float linearizeDepth(float d) {
   return (2.0 * uNear * uFar) / max(0.0001, (uFar + uNear - ndc * (uFar - uNear)));
 }
 
-// [vuarbit-ext] BYPASSED for the page overlay: the extension feeds an already
-// display-referred page capture, not linear classroom HDR. Running the vendored
-// ACES + sRGB encode re-gammas every activated profile (mid-gray 128 -> 161),
-// so no condition could be "pure". Pass page values through untouched: the
-// pathologies now act directly on the captured display values and an
-// unaffected region stays bit-identical to the source. Original Hill-ACES
-// body kept below the early return for upstream reference.
+// [vuarbit-ext] Pure IEC sRGB encode without Hill-ACES tone mapping:
+// WebGL2 SRGB8_ALPHA8 (or WebGL1 EXT_sRGB) decodes captured sRGB pages to
+// linear light on texture read, pathologies run in linear RGB matching
+// upstream Vuarbit, and this re-encodes back to display sRGB bit-identically.
 vec3 linearToDisplay(vec3 lin) {
-  return clamp(lin, 0.0, 1.0);
-#if 0
-  mat3 inMat = mat3(
-    vec3(0.59719, 0.07600, 0.02840),
-    vec3(0.35458, 0.90834, 0.13383),
-    vec3(0.04823, 0.01566, 0.83777)
-  );
-  mat3 outMat = mat3(
-    vec3( 1.60475, -0.10208, -0.00327),
-    vec3(-0.53108,  1.10813, -0.07276),
-    vec3(-0.07367, -0.00605,  1.07602)
-  );
-  vec3 v = inMat * (max(lin, vec3(0.0)) * (uExposure * 0.95));
-  vec3 a = v * (v + 0.0245786) - 0.000090537;
-  vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
-  vec3 mapped = clamp(outMat * (a / b), 0.0, 1.0);
+  vec3 mapped = clamp(lin, 0.0, 1.0);
   vec3 lo = mapped * 12.92;
   vec3 hi = 1.055 * pow(mapped, vec3(1.0 / 2.4)) - 0.055;
   return mix(lo, hi, step(vec3(0.0031308), mapped));
-#endif
 }
 
-// [vuarbit-ext] BYPASSED to pair with the neutralized linearToDisplay above:
-// with the page pipeline running display-referred, spectacle-hardware
-// composites stay in the same space instead of being ACES-inverted into it.
-// Original inverse body kept below the early return for upstream reference.
+// [vuarbit-ext] Pure IEC sRGB decode paired with linearToDisplay above.
 vec3 displayToLinear(vec3 disp) {
-  return clamp(disp, 0.0, 1.0);
-#if 0
-  vec3 c = clamp(disp, 0.0, 0.98);
+  vec3 c = clamp(disp, 0.0, 1.0);
   vec3 lo = c / 12.92;
   vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
-  vec3 y = mix(lo, hi, step(vec3(0.04045), c));
-  vec3 A = 1.0 - 0.983729 * y;
-  vec3 B = 0.0245786 - 0.4329510 * y;
-  vec3 C = -(0.000090537 + 0.238081 * y);
-  vec3 v = (-B + sqrt(max(vec3(0.0), B * B - 4.0 * A * C))) / (2.0 * A);
-  return max(vec3(0.0), v) / max(uExposure * 0.95, 0.25);
-#endif
+  return mix(lo, hi, step(vec3(0.04045), c));
 }
 
 float ign(vec2 p) {
@@ -758,11 +728,10 @@ float samplePlanarVergSlope(vec2 uv, float centerVerg, vec2 stepVec, float epsLe
 }
 
 void main() {
-  // [vuarbit-ext] Neutral passthrough: ACES tonemapping lifts midtones and
-  // compresses highlights (128->161, 255->204), so a condition-free capture
-  // must not look "gamma-shifted" vs the original page.
+  // [vuarbit-ext] Neutral fast-path: skip inactive pathology branches while
+  // re-encoding the hardware-linearized sRGB sample back to display sRGB.
   if (uPassthrough > 0.5) {
-    gl_FragColor = vec4(texture2D(tColorOD, vUv).rgb, 1.0);
+    gl_FragColor = vec4(linearToDisplay(texture2D(tColorOD, vUv).rgb), 1.0);
     return;
   }
   vec2 px = vUv * uResolution;
@@ -770,10 +739,9 @@ void main() {
 
   // Aspect-normalized screen space centered at (0, 0), height = 1.0
   vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
-  // [vuarbit-ext] With the base-sampling MLN shift below, pathologies must be
-  // retinally fixed: they travel WITH the image (upstream's -0.45 factor
-  // compensated for JS-side camera motion that does not exist here).
-  vec2 pFovea = p + uMlnOffsetUV * vec2(uAspect, 1.0);
+  // [vuarbit-ext] Retinal pathologies stay locked to the viewer's fovea (screen
+  // center p) while uvOD shifts the captured webpage behind them during MLN.
+  vec2 pFovea = p;
   vec2 sampleUv = vUv;
   vec3 col = vec3(0.0);
   float retinalVis = 1.0;

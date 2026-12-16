@@ -3,48 +3,106 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { width: 300px; margin: 0; padding: 12px 14px; font: 13px/1.45 system-ui, sans-serif;
+  body { width: 324px; margin: 0; padding: 12px 14px; font: 13px/1.45 system-ui, sans-serif;
          background: #14161a; color: #e8e6e1; }
-  h1 { font-size: 14px; margin: 0 0 8px; }
-  label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 6px 0; }
+  .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  h1 { font-size: 14px; margin: 0; }
+  .reset { width: auto; margin: 0; padding: 3px 8px; font-size: 11px; color: #b9b4a8; }
+  .master { display: flex; align-items: center; justify-content: space-between; width: 100%;
+            box-sizing: border-box; padding: 9px 12px; margin: 0 0 8px; border-radius: 8px;
+            border: 1px solid #3a3e46; background: #1e2128; cursor: pointer; user-select: none;
+            transition: background .15s, border-color .15s; }
+  .master.on { background: rgba(217, 164, 65, 0.18); border-color: #d9a441; }
+  .master input { position: absolute; opacity: 0; pointer-events: none; }
+  .master .lbl { font-weight: 600; font-size: 13px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700;
+          letter-spacing: .04em; padding: 2px 9px; border-radius: 999px;
+          background: #2f333c; color: #9aa2ae; }
+  .master.on .pill { background: #d9a441; color: #14161a; }
+  .site-bar { display: none; align-items: center; justify-content: space-between; gap: 8px;
+              margin: 0 0 8px; padding: 5px 8px; border-radius: 7px; background: #1b1e24;
+              border: 1px solid #2d313a; font-size: 11px; color: #b9b4a8; }
+  .site-bar.paused { border-color: #6a7280; background: #22262e; color: #e8e6e1; }
+  .site-bar .host { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .site-bar button { width: auto; margin: 0; padding: 2px 8px; font-size: 11px; }
+  label.row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 5px 0; }
   label.row span.name { flex: 1; }
-  input[type=range] { flex: 1.4; accent-color: #d9a441; }
-  output { width: 34px; text-align: right; font-variant-numeric: tabular-nums; color: #b9b4a8; }
+  input[type=range] { flex: 1.35; accent-color: #d9a441; }
+  output { width: 46px; text-align: right; font-variant-numeric: tabular-nums; color: #b9b4a8; font-size: 12px; }
   select, button { background: #23262c; color: #e8e6e1; border: 1px solid #3a3e46; border-radius: 6px;
                    padding: 4px 8px; font: inherit; }
-  button { cursor: pointer; width: 100%; margin-top: 8px; }
+  select { max-width: 196px; }
+  button { cursor: pointer; width: 100%; margin-top: 6px; }
   button:hover { background: #2d3138; }
   fieldset { border: 1px solid #3a3e46; border-radius: 8px; margin: 8px 0; padding: 6px 10px; }
-  legend { padding: 0 4px; color: #b9b4a8; }
-  .modes { display: flex; gap: 12px; margin: 4px 0 8px; }
-  .modes label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+  legend { padding: 0 4px; color: #b9b4a8; font-size: 12px; }
+  .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 0 8px; }
+  .modes label { display: flex; flex-direction: column; gap: 1px; padding: 6px 8px; border-radius: 7px;
+                 border: 1px solid #3a3e46; background: #1c1f25; cursor: pointer; font-size: 12px; }
+  .modes label:has(input:checked) { border-color: #d9a441; background: rgba(217, 164, 65, 0.12); }
+  .modes .mhead { display: flex; align-items: center; gap: 5px; font-weight: 600; }
+  .modes .msub { font-size: 10px; color: #9aa2ae; padding-left: 18px; }
   #status { min-height: 16px; margin-top: 6px; font-size: 11px; color: #8f97a3; }
-  .hint { font-size: 11px; color: #8f97a3; margin: 2px 0 0; }
+  .hint { font-size: 11px; color: #8f97a3; margin: 4px 0 0; }
+  kbd { background: #23262c; border: 1px solid #3a3e46; border-radius: 3px; padding: 0 4px; font-size: 10px; }
 </style>
 </head>
 <body>
-<h1>Vuarbit Vision Overlay</h1>
-
-<label class="row"><span class="name"><b>Enabled</b></span>
-  <input type="checkbox" id="enabled"></label>
-
-<div class="modes">
-  <label><input type="radio" name="mode" value="freeze"> Freeze (real shader)</label>
-  <label><input type="radio" name="mode" value="realtime"> Realtime (CSS)</label>
+<div class="top">
+  <h1>Vuarbit Vision Overlay</h1>
+  <button type="button" id="reset" class="reset" title="Reset all conditions to 0">Reset</button>
 </div>
 
+<label class="master" id="masterToggle">
+  <input type="checkbox" id="enabled">
+  <span class="lbl">Vision Overlay</span>
+  <span class="pill" id="enabledBadge">OFF</span>
+</label>
+
+<div class="site-bar" id="siteBar">
+  <span class="host" id="siteHost"></span>
+  <button type="button" id="pauseSite">Pause site</button>
+</div>
+
+<div class="modes">
+  <label>
+    <span class="mhead"><input type="radio" name="mode" value="freeze" checked> Freeze</span>
+    <span class="msub">Best fidelity (shader)</span>
+  </label>
+  <label>
+    <span class="mhead"><input type="radio" name="mode" value="realtime"> Realtime</span>
+    <span class="msub">Live approx. (CSS)</span>
+  </label>
+</div>
+
+<label class="row"><span class="name"><b>Preset</b></span>
+  <select id="preset"></select></label>
+
 <fieldset>
-  <legend>Conditions (0–100%)</legend>
+  <legend>Refraction &amp; Acuity</legend>
+  <label class="row"><span class="name">Acuity / Defocus</span><input type="range" id="acuityLoss" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Astigmatism (D)</span><input type="range" id="astigmatismD" min="0" max="4" step="0.25"><output></output></label>
+  <label class="row" id="astigAxisRow"><span class="name">Astigmatism axis</span><input type="range" id="astigmatismAxis" min="0" max="180" step="5"><output></output></label>
+</fieldset>
+
+<fieldset>
+  <legend>Ocular Conditions (0–100%)</legend>
   <label class="row"><span class="name">Glaucoma</span><input type="range" id="glaucoma" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Macular AMD</span><input type="range" id="amd" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Cataract</span><input type="range" id="cataract" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Diabetic retinopathy</span><input type="range" id="dr" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Retinitis pigmentosa</span><input type="range" id="rp" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Ocular albinism</span><input type="range" id="albinism" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Floaters</span><input type="range" id="floaters" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Oscillopsia (MLN)</span><input type="checkbox" id="oscillopsia"></label>
+</fieldset>
+
+<fieldset>
+  <legend>Color Vision Deficiency (Machado 2009)</legend>
   <label class="row"><span class="name">CVD type</span>
     <select id="cvdType">
       <option value="none">None</option>
-      <option value="deutan">Deuteranopia</option>
+      <option value="deutan">Deuteranopia (most common)</option>
       <option value="protan">Protanopia</option>
       <option value="tritan">Tritanopia</option>
       <option value="achromatopsia">Achromatopsia</option>
@@ -53,20 +111,20 @@
 </fieldset>
 
 <fieldset id="freezeOnly">
-  <legend>Freeze mode extras</legend>
+  <legend>Freeze mode (best fidelity)</legend>
   <label class="row"><span class="name">Diplopia</span><input type="range" id="diplopia" min="0" max="100" step="1"><output></output></label>
-  <label class="row"><span class="name">Oscillopsia (MLN)</span><input type="checkbox" id="oscillopsia"></label>
   <button id="capture">Capture page now</button>
-  <p class="hint">Captures the visible page, filters it with the real Vuarbit shader. Click or press Esc on the overlay to exit.</p>
+  <p class="hint">Runs the full Vuarbit GLSL shader on a captured frame. Click or press Esc to exit.</p>
 </fieldset>
 
 <fieldset id="realtimeOnly">
-  <legend>Realtime mode extras</legend>
-  <label class="row"><span class="name">Blur (px)</span><input type="range" id="blurPx" min="0" max="8" step="0.5"><output></output></label>
-  <p class="hint">Realtime mode approximates conditions with CSS. Diplopia, halos and floaters need freeze mode.</p>
+  <legend>Realtime mode (live approximation)</legend>
+  <p class="hint">Interactive &amp; video-ready, but less faithful than Freeze (no diplopia, AMD warp, or directional astigmatism streaks).</p>
 </fieldset>
 
+<p class="hint">Hotkeys (fullscreen-safe): <kbd>Alt+Shift+V</kbd> toggle · <kbd>Alt+Shift+F</kbd> freeze · <kbd>Alt+Shift+O</kbd> floating HUD</p>
 <div id="status"></div>
+<script src="shared.js"></script>
 <script src="popup.js"></script>
 </body>
 </html>
