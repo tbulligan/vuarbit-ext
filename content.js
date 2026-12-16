@@ -96,6 +96,7 @@ const UNIFORM_TABLE = {
   uAlbinism: ['f', 0], uCataract: ['f', 0], uDiabeticRetinopathy: ['f', 0],
   uRetinitisPigmentosa: ['f', 0], uCvdType: ['f', 0], uCvdSeverity: ['f', 0],
   uOsExtraMyopiaD: ['f', 0], uOsResidualCylD: ['f', 0], uIolHalo: ['f', 0], uDazzle: ['f', 0],
+  uPassthrough: ['f', 0],
 };
 
 async function loadShader() {
@@ -191,12 +192,21 @@ function applyShaderSettings() {
 
   setF('uGlaucoma', s.glaucoma);
   setF('uAmd', s.amd);
-  setF('uCataract', s.cataract);
+  // Cap below the mature-cataract convergence (lpMix kicks in at 0.84): the
+  // 8-tap diffuse-light collapse turns a flat page into an unreadable smear.
+  setF('uCataract', Math.min(s.cataract, 0.84));
   setF('uDiabeticRetinopathy', s.dr);
   setF('uRetinitisPigmentosa', s.rp);
   setF('uAlbinism', s.albinism);
   setF('uCvdType', CVD_TYPES[s.cvdType] || 0);
   setF('uCvdSeverity', s.cvdSeverity);
+
+  // Fully neutral (no condition, no MLN drift): blit the page 1:1 so freeze
+  // capture never gamma-shifts the source. Any active effect -> full shader.
+  const neutral = !s.glaucoma && !s.amd && !s.cataract && !s.dr && !s.rp &&
+    !s.albinism && (!s.cvdSeverity || s.cvdType === 'none') && !s.diplopia &&
+    !s.oscillopsia;
+  setF('uPassthrough', neutral ? 1 : 0);
 
   // Frut-style diplopia: -2.8° horizontal / +0.3° vertical. The popup already
   // sends 0-1 (sliders are divided by 100 in readSettings) — do NOT divide again.

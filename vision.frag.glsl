@@ -61,6 +61,8 @@ uniform float uOsExtraMyopiaD;
 uniform float uOsResidualCylD;
 uniform float uIolHalo;
 uniform float uDazzle;
+// [vuarbit-ext] 1 = blit the captured page untouched (no tonemap/gamma shift).
+uniform float uPassthrough;
 
 varying vec2 vUv;
 
@@ -741,12 +743,22 @@ float samplePlanarVergSlope(vec2 uv, float centerVerg, vec2 stepVec, float epsLe
 }
 
 void main() {
+  // [vuarbit-ext] Neutral passthrough: ACES tonemapping lifts midtones and
+  // compresses highlights (128->161, 255->204), so a condition-free capture
+  // must not look "gamma-shifted" vs the original page.
+  if (uPassthrough > 0.5) {
+    gl_FragColor = vec4(texture2D(tColorOD, vUv).rgb, 1.0);
+    return;
+  }
   vec2 px = vUv * uResolution;
   float noiseAngle = ign(px) * 6.2831853;
 
   // Aspect-normalized screen space centered at (0, 0), height = 1.0
   vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
-  vec2 pFovea = p - uMlnOffsetUV * vec2(uAspect, 1.0) * 0.45;
+  // [vuarbit-ext] With the base-sampling MLN shift below, pathologies must be
+  // retinally fixed: they travel WITH the image (upstream's -0.45 factor
+  // compensated for JS-side camera motion that does not exist here).
+  vec2 pFovea = p + uMlnOffsetUV * vec2(uAspect, 1.0);
   vec2 sampleUv = vUv;
   vec3 col = vec3(0.0);
   float retinalVis = 1.0;
@@ -914,7 +926,10 @@ void main() {
   // Prentice's rule (Delta = c * D): off-axis gaze behind high-power spectacle lenses bends rays proportionally
   vec2 prenticeShift = uEyeOffset * clamp(uEffLensPowerD / 13.0, -0.85, 1.35) * 0.14 * inLens;
 
-  vec2 uvOD = vUv;
+  // [vuarbit-ext] MLN oscillopsia: upstream shader only offsets pathology and
+  // decoration coords by uMlnOffsetUV (the 3D scene moves in JS); with a flat
+  // captured page we must shift the base sampling here or the drift is invisible.
+  vec2 uvOD = vUv + uMlnOffsetUV;
   float scotomaBand = 0.0;
   vec2 radialDir = rLen > 1e-4 ? (pOpt / rLen) : vec2(0.0);
 
