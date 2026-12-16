@@ -76,7 +76,7 @@
     Object.freeze({ id: 'deutan', label: 'Deuteranopia (Red-Green)', values: { cvdType: 'deutan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'protan', label: 'Protanopia (Red-Green)', values: { cvdType: 'protan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'tritan', label: 'Tritanopia (Blue-Yellow)', values: { cvdType: 'tritan', cvdSeverity: 1 } }),
-    Object.freeze({ id: 'achromatopsia', label: 'Achromatopsia (Monochrome)', values: { cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.54, albinism: 0.25 } }),
+    Object.freeze({ id: 'achromatopsia', label: 'Achromatopsia (Monochrome)', values: { cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.54 } }),
     Object.freeze({ id: 'low_vision', label: 'Low Vision (20/200)', values: { acuityLoss: 0.77 } }),
     Object.freeze({ id: 'astigmatism', label: 'Astigmatism (2.5 D)', values: { astigmatismD: 2.5, astigmatismAxis: 90 } }),
     Object.freeze({ id: 'diplopia_mln', label: 'Diplopia & Nystagmus (Freeze)', preferMode: 'freeze', values: { diplopia: 0.85, oscillopsia: true, acuityLoss: 0.15 } }),

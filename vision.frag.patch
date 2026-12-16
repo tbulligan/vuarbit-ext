@@ -56,7 +56,16 @@
  }
  
  float ign(vec2 p) {
-@@ -254,16 +241,16 @@
+@@ -225,7 +212,7 @@
+   return (ringAcc * (0.20 / float(IOL_TAPS)) + iolGlow * gB * 0.14) * iolHalo;
+ }
+ 
+-// Realism OD sampling (intrinsic VOD 0.7 BCVA + depth-guarded 12/16-tap adaptive CoC + smooth quarter-res +13 D blur)
++// Realism OD sampling (intrinsic VOD 0.7 BCVA + depth-guarded 12-tap CoC + smooth quarter-res +13 D blur)
+ vec3 sampleOD(
+   vec2 baseUv,
+   float centerDepth,
+@@ -254,23 +241,20 @@
      col.b = texture2D(tColorOD, clamp(baseUv - cOff, vec2(0.001), vec2(0.999))).b;
    }
  
@@ -65,20 +74,28 @@
    float slitPreserve = clamp((1.0 - slitAspect.y) * 2.0, 0.0, 1.0);
 -  float heavyBlurMix = smoothstep(0.010, 0.022, isoBlurUV) * mix(1.0, 0.55, slitPreserve);
 -  float fineBlurUV = min(isoBlurUV, 0.012);
--  float blurDrive = fineBlurUV + motionSmearUV;
 +  float heavyBlurMix = smoothstep(0.0055, 0.0135, isoBlurUV) * mix(1.0, 0.55, slitPreserve);
 +  float fineBlurUV = min(isoBlurUV, 0.009);
-+  float blurDrive = fineBlurUV + astBlurUV + motionSmearUV;
+   float blurDrive = fineBlurUV + astBlurUV + motionSmearUV;
  
    if (heavyBlurMix < 0.995 && blurDrive > 0.00012) {
      vec3 acc = vec3(0.0);
      float wSum = 0.0;
--    const int TAPS = 12;
+-    const int MAX_TAPS = 16;
+-    int tapCount = fineBlurUV > 0.0035 ? 16 : 12;
+-    float fTaps = float(tapCount);
 +    const int TAPS = 24;
-     for (int i = 0; i < TAPS; i++) {
+     float bokehFlat = smoothstep(0.15, 0.40, depthCocShare);
+-    for (int i = 0; i < MAX_TAPS; i++) {
+-      if (i >= tapCount) break;
++    for (int i = 0; i < TAPS; i++) {
        float fi = float(i);
-       float r = sqrt((fi + 0.5) / float(TAPS));
-@@ -286,65 +273,73 @@
+-      float r = sqrt((fi + 0.5) / fTaps);
++      float r = sqrt((fi + 0.5) / float(TAPS));
+       float theta = fi * 2.39996323 + angleSeed;
+       vec2 disk = vec2(cos(theta), sin(theta)) * r;
+       vec2 off = (disk * slitAspect) * fineBlurUV + astDir * (disk.x * astBlurUV) + perpDir * (disk.y * astBlurUV * 0.25) + vec2(disk.x * motionSmearUV, 0.0);
+@@ -291,65 +275,73 @@
    }
  
    if (heavyBlurMix > 0.005) {
@@ -195,7 +212,7 @@
    }
  
    col += sampleIolHalo(baseUv, iolHalo, false);
-@@ -393,34 +388,37 @@
+@@ -398,34 +390,37 @@
      }
    }
  
@@ -257,7 +274,7 @@
    }
  
    col += sampleIolHalo(baseUv, iolHaloOS, uHasNonDomRT > 0.5);
-@@ -488,6 +486,8 @@
+@@ -493,6 +488,8 @@
      linCol = mix(linCol, wideScatter, scatterMix);
      linCol = mix(linCol, vec3(scatterLuma), uCataract * 0.30);
      linCol += wideScatter * (0.28 * uCataract + 0.42 * glareBoost) + polyGhost;
@@ -266,7 +283,7 @@
      linCol *= exp(-uCataract * vec3(0.06, 0.24, 0.78));
    }
  
-@@ -521,6 +521,8 @@
+@@ -528,6 +525,8 @@
      linCol += wideAlb * transillumTint * (0.45 * brightScatter * effAlb + 0.35 * veilDrive);
      // Faint iris-transillumination floor only in genuinely bright daylight or blinding direct glare (scaled by local + env brightness)
      linCol += transillumTint * (brightEnv * 0.055 + directGlare * brightScatter * 0.08) * effAlb;
@@ -275,7 +292,7 @@
    }
  
    // 3. Wet AMD (Taylor 2018): retinal-locked central perceptual missing/blur fill-in & contrast drop (no clichéd black disk until end-stage scar)
-@@ -593,7 +595,8 @@
+@@ -600,7 +599,8 @@
      float blotch = 0.0;
      float edema = 0.0;
      float vitFloat = 0.0;
@@ -285,7 +302,7 @@
      for (int k = 0; k < 7; k++) {
        float fk = float(k);
        vec2 c = vec2(
-@@ -741,12 +744,20 @@
+@@ -748,12 +748,20 @@
  }
  
  void main() {
@@ -307,7 +324,7 @@
    vec2 sampleUv = vUv;
    vec3 col = vec3(0.0);
    float retinalVis = 1.0;
-@@ -914,7 +925,10 @@
+@@ -922,7 +930,10 @@
    // Prentice's rule (Delta = c * D): off-axis gaze behind high-power spectacle lenses bends rays proportionally
    vec2 prenticeShift = uEyeOffset * clamp(uEffLensPowerD / 13.0, -0.85, 1.35) * 0.14 * inLens;
  
@@ -319,7 +336,7 @@
    float scotomaBand = 0.0;
    vec2 radialDir = rLen > 1e-4 ? (pOpt / rLen) : vec2(0.0);
  
-@@ -1055,7 +1069,7 @@
+@@ -1063,7 +1074,7 @@
      vec2 astDirOD = eyeIsAphakic > 0.5 ? aphakicAstDir : conoidDir;
      float astBlurOD = eyeIsAphakic > 0.5
        ? (mix(0.011, 0.0010 + inNonDomOnly * 0.0010 + periphFactor * 0.0032, inLens) + decomp * 0.0014) * aphakicAstScale * (1.0 - 0.40 * sq)
@@ -328,12 +345,12 @@
      float pupilHoaBoost = 1.0 + dimness * 0.75;
      float iolHaloOD = uIolHalo * (0.18 + 0.82 * smoothstep(0.08, 0.88, dimness));
      float hoaOD = (eyeIsAphakic > 0.5
-@@ -1171,7 +1185,7 @@
+@@ -1183,7 +1194,7 @@
      // Low-acuity contrast compression (pivot anchored to local brightness so dark scenes never brighten!) + luminance-gated scotopic rod shift
      float colLuma = dot(colOD, vec3(0.299, 0.587, 0.114));
      float nonBlack = smoothstep(0.004, 0.06, colLuma);
 -    float lowAcuityDrop = smoothstep(0.004, 0.018, baseAcuityBlur) * 0.16 * nonBlack;
 +    float lowAcuityDrop = smoothstep(0.003, 0.016, baseAcuityBlur) * 0.26 * nonBlack;
-     float scotopic = smoothstep(0.20, 0.03, uAmbientLight) * pixelDarkMask * nonBlack;
+     float scotopic = smoothstep(0.20, 0.03, uAmbientLight) * pixelDarkMask * nonBlack * (1.0 - achromMix);
      float pivot = min(0.5, colLuma * 0.95);
      colOD = mix(colOD, mix(vec3(0.42), colOD, 0.93), inNonDomOnly * nonBlack);

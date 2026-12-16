@@ -137,6 +137,7 @@ test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, M
     assert.equal(sh.detectPresetId(applied), p.id, `detectPresetId failed for ${p.id}`);
   }
   assert.equal(sh.applyPreset(sh.DEFAULT_SETTINGS, 'amd').acuityLoss, 0, 'AMD preset must spare peripheral acuity');
+  assert.equal(sh.applyPreset(sh.DEFAULT_SETTINGS, 'achromatopsia').albinism, 0, 'Achromatopsia preset must decouple from Ocular Albinism');
   assert.equal(sh.detectPresetId({ glaucoma: 0.33, amd: 0.22 }), 'custom');
   assert.equal(sh.extractHost('https://WWW.YouTube.com/watch?v=1'), 'www.youtube.com');
   assert.equal(sh.extractHost('file:///tmp/a.html'), 'file://');

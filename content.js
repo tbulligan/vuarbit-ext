@@ -932,7 +932,9 @@ void main() {
     const totalBlur = Math.max(acuityPx, albinismPx) + astigPx + cataractPx;
 
     // Desaturate Top-Layer optical veils under Achromatopsia (body CVD filter runs underneath).
+    // Rod-only achromatopsia also drives daylight photophobia (0.35) decoupled from Ocular Albinism.
     const mono = s.cvdType === 'achromatopsia' ? clamp(s.cvdSeverity, 0, 1) : 0;
+    const photoDrive = Math.max(s.albinism, mono * 0.35);
     const monoRgb = (r, g, b) => {
       const l = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
       return `${Math.round(r + (l - r) * mono)},${Math.round(g + (l - g) * mono)},${Math.round(b + (l - b) * mono)}`;
@@ -949,9 +951,9 @@ void main() {
       bfParts.push(`brightness(${(1 + 0.14 * s.cataract).toFixed(3)})`);
       if (mono < 0.995) bfParts.push(`sepia(${(0.42 * s.cataract * (1 - mono)).toFixed(3)})`);
     }
-    if (s.albinism > 0) {
-      bfParts.push(`brightness(${(1 + 0.35 * s.albinism).toFixed(3)})`);
-      bfParts.push(`contrast(${(1 - 0.35 * s.albinism).toFixed(3)})`);
+    if (photoDrive > 0) {
+      bfParts.push(`brightness(${(1 + 0.35 * photoDrive).toFixed(3)})`);
+      bfParts.push(`contrast(${(1 - 0.35 * photoDrive).toFixed(3)})`);
     }
     const veilBg = [];
     if (s.cataract > 0) {
@@ -959,11 +961,11 @@ void main() {
       const catA = (0.24 * s.cataract).toFixed(3);
       veilBg.push(`linear-gradient(rgba(${catCol},${catA}), rgba(${catCol},${catA}))`);
     }
-    if (s.albinism > 0) {
+    if (photoDrive > 0) {
       const albIn = monoRgb(255, 248, 244);
       const albOut = monoRgb(255, 212, 202);
       veilBg.push(
-        `radial-gradient(circle at 50% 50%, rgba(${albIn},${(0.12 * s.albinism).toFixed(3)}) 18%, rgba(${albOut},${(0.34 * s.albinism).toFixed(3)}) 92%)`,
+        `radial-gradient(circle at 50% 50%, rgba(${albIn},${(0.12 * photoDrive).toFixed(3)}) 18%, rgba(${albOut},${(0.34 * photoDrive).toFixed(3)}) 92%)`,
       );
     }
     if (bfParts.length || veilBg.length) {

@@ -251,6 +251,7 @@ vec3 sampleOD(
     vec3 acc = vec3(0.0);
     float wSum = 0.0;
     const int TAPS = 24;
+    float bokehFlat = smoothstep(0.15, 0.40, depthCocShare);
     for (int i = 0; i < TAPS; i++) {
       float fi = float(i);
       float r = sqrt((fi + 0.5) / float(TAPS));
@@ -258,12 +259,13 @@ vec3 sampleOD(
       vec2 disk = vec2(cos(theta), sin(theta)) * r;
       vec2 off = (disk * slitAspect) * fineBlurUV + astDir * (disk.x * astBlurUV) + perpDir * (disk.y * astBlurUV * 0.25) + vec2(disk.x * motionSmearUV, 0.0);
       vec2 tapUv = clamp(baseUv + off * invAspect, vec2(0.001), vec2(0.999));
-      float w = 1.0;
+      // Smooth Gaussian PSF for intrinsic acuity blur (kills uniform-disk ringing); flat CoC disc for 3D optical defocus
+      float w = mix(exp(-2.2 * r * r), 1.0, bokehFlat);
       if (depthCocShare > 0.25 && fineBlurUV > 0.0028) {
         // Bilateral foreground guard on high-CoC pixels: kills foreground halos uniformly across all taps
         float tapDepth = linearizeDepth(texture2D(tDepthOD, tapUv).x);
         float fgIntrude = smoothstep(0.10, 0.32, centerDepth - tapDepth);
-        w = 1.0 - 0.90 * depthCocShare * fgIntrude;
+        w *= (1.0 - 0.90 * depthCocShare * fgIntrude);
       }
       acc += texture2D(tColorOD, tapUv).rgb * w;
       wSum += w;
@@ -491,11 +493,13 @@ vec3 applyLinearPathologies(vec3 linCol, vec2 uv, vec2 p, vec2 pFovea, bool useN
     linCol *= exp(-uCataract * vec3(0.06, 0.24, 0.78));
   }
 
-  // 2. Albinism: iris/RPE transillumination straylight — smooth 2-ring 8-tap wide scatter & contrast washout (relieved by tinted sunglasses)
-  if (uAlbinism > 0.005) {
-    float effAlb = uAlbinism * (1.0 - 0.78 * sunFilter);
+  // 2. Photophobia glare scatter (albinism iris/RPE transillumination or rod-only achromatopsia day-blindness, relieved by tinted sunglasses)
+  float achromPhoto = uCvdType > 3.5 ? clamp(uCvdSeverity, 0.0, 1.0) * 0.35 : 0.0;
+  float photoDrive = max(uAlbinism, achromPhoto);
+  if (photoDrive > 0.005) {
+    float effAlb = photoDrive * (1.0 - 0.78 * sunFilter);
     vec3 albBlur = sampleBlurEye(uv, useNonDom) * sunTint;
-    float albSpread = 0.016 + 0.018 * uAlbinism;
+    float albSpread = 0.016 + 0.018 * photoDrive;
     float aIn = albSpread * 0.50;
     float aDiag = albSpread * 0.7071068;
     vec3 albIn =
@@ -764,6 +768,7 @@ void main() {
   float decomp = smoothstep(0.58, 0.96, uFatigue);
 
   // Comparison mode (V): healthy 20/20 binocular vision with natural accommodative DoF & Hold-C squint, falling through cleanly to R eyelid closure
+  float achromMix = uCvdType > 3.5 ? clamp(uCvdSeverity, 0.0, 1.0) : 0.0;
   if (uCompareNormal > 0.5) {
     if (uEyelidClose < 0.995) {
       float depthNorm = linearizeDepth(texture2D(tDepthOD, vUv).x);
@@ -1179,14 +1184,18 @@ void main() {
     if (uDazzle > 0.005) {
       vec3 dazTint = mix(vec3(1.0), vec3(0.34, 0.27, 0.14), sunFilter);
       vec3 dazBlur = sampleBlurEye(uvOD, false);
-      linOD += (dazBlur * 0.85 + vec3(0.22, 0.21, 0.19) * min(uDazzle, 1.0)) * dazTint * (uDazzle * retinalVisOD);
+      vec3 dazAdd = (dazBlur * 0.85 + vec3(0.22, 0.21, 0.19) * min(uDazzle, 1.0)) * dazTint * (uDazzle * retinalVisOD);
+      if (achromMix > 0.005) {
+        dazAdd = mix(dazAdd, vec3(dot(dazAdd, vec3(0.05, 0.62, 0.33))), achromMix);
+      }
+      linOD += dazAdd;
     }
     vec3 colOD = linearToDisplay(linOD);
     // Low-acuity contrast compression (pivot anchored to local brightness so dark scenes never brighten!) + luminance-gated scotopic rod shift
     float colLuma = dot(colOD, vec3(0.299, 0.587, 0.114));
     float nonBlack = smoothstep(0.004, 0.06, colLuma);
     float lowAcuityDrop = smoothstep(0.003, 0.016, baseAcuityBlur) * 0.26 * nonBlack;
-    float scotopic = smoothstep(0.20, 0.03, uAmbientLight) * pixelDarkMask * nonBlack;
+    float scotopic = smoothstep(0.20, 0.03, uAmbientLight) * pixelDarkMask * nonBlack * (1.0 - achromMix);
     float pivot = min(0.5, colLuma * 0.95);
     colOD = mix(colOD, mix(vec3(0.42), colOD, 0.93), inNonDomOnly * nonBlack);
     colOD = mix(colOD, vec3(colLuma), lowAcuityDrop * 0.35);
@@ -1239,13 +1248,17 @@ void main() {
       if (uDazzle > 0.005) {
         vec3 dazTintOS = mix(vec3(1.0), vec3(0.34, 0.27, 0.14), sunFilter);
         vec3 dazBlurOS = sampleBlurEye(uvOS, uHasNonDomRT > 0.5);
-        linOS += (dazBlurOS * 0.85 + vec3(0.22, 0.21, 0.19) * min(uDazzle, 1.0)) * dazTintOS * (uDazzle * retinalVisOS);
+        vec3 dazAddOS = (dazBlurOS * 0.85 + vec3(0.22, 0.21, 0.19) * min(uDazzle, 1.0)) * dazTintOS * (uDazzle * retinalVisOS);
+        if (achromMix > 0.005) {
+          dazAddOS = mix(dazAddOS, vec3(dot(dazAddOS, vec3(0.05, 0.62, 0.33))), achromMix);
+        }
+        linOS += dazAddOS;
       }
       vec3 colOS = linearToDisplay(linOS);
 
       float lumaOS = dot(colOS, vec3(0.299, 0.587, 0.114));
       float osDarkMask = 1.0 - smoothstep(0.04, 0.28, dot(linOS, vec3(0.2126, 0.7152, 0.0722)));
-      float osScotopic = smoothstep(0.20, 0.03, uAmbientLight) * osDarkMask * smoothstep(0.004, 0.06, lumaOS);
+      float osScotopic = smoothstep(0.20, 0.03, uAmbientLight) * osDarkMask * smoothstep(0.004, 0.06, lumaOS) * (1.0 - achromMix);
       colOS = mix(colOS, vec3(lumaOS) * vec3(0.88, 0.94, 1.06), osScotopic * 0.48);
       colOS = mix(colOS, vec3(lumaOS), 0.04) * 0.99;
 
@@ -1350,6 +1363,9 @@ void main() {
     vec3 lidBase = mix(vec3(0.012, 0.006, 0.006), vec3(0.42, 0.165, 0.082), clamp(uEyelidLight, 0.0, 1.0));
     vec3 diffuseGlare = sampleClosedEyelidGlare(vUv, noiseAngle);
     vec3 innerLid = (lidBase + diffuseGlare * 0.45) * mix(opticVis, 1.0, step(0.5, uCompareNormal));
+    if (uCompareNormal < 0.5 && achromMix > 0.005) {
+      innerLid = mix(innerLid, vec3(dot(innerLid, vec3(0.05, 0.62, 0.33))), achromMix);
+    }
     col = mix(col, innerLid, clamp(closedMask * uEyelidClose, 0.0, 1.0));
   }
 
