@@ -31,7 +31,7 @@ const DEFAULT_SETTINGS = {
   albinism: 0,
   cvdType: 'none',
   cvdSeverity: 0,
-  diplopia: 0, // freeze only, 0-100 scales the Frut -2.8°/+0.3° split
+  diplopia: 0, // freeze only, 0-1 scales the Frut -2.8°/+0.3° split (popup sends 0-1)
   oscillopsia: false, // freeze only, MLN-style 2.5 Hz drift
 };
 
@@ -91,7 +91,7 @@ const UNIFORM_TABLE = {
   uEffLensPowerD: ['f', 0], uNearAddD: ['f', 0], uLensCylD: ['f', 0], uLensAxisRad: ['f', 0],
   uMyopiaD: ['f', 0], uPresbyopiaD: ['f', 0], uAstigmatismD: ['f', 0], uAstigmatismAxisRad: ['f', 0],
   uDomIsOS: ['f', 0], uAcuityBlurDom: ['f', 0], uAcuityBlurNonDom: ['f', 0],
-  uDiplopiaTan: ['v', 0, 0], uPhospheneScale: ['f', 1], uFloaterScale: ['f', 1],
+  uDiplopiaTan: ['v', 0, 0], uPhospheneScale: ['f', 0], uFloaterScale: ['f', 0],
   uFloaterLag: ['v', 0, 0], uFloaterLagSlow: ['v', 0, 0], uGlaucoma: ['f', 0], uAmd: ['f', 0],
   uAlbinism: ['f', 0], uCataract: ['f', 0], uDiabeticRetinopathy: ['f', 0],
   uRetinitisPigmentosa: ['f', 0], uCvdType: ['f', 0], uCvdSeverity: ['f', 0],
@@ -198,8 +198,9 @@ function applyShaderSettings() {
   setF('uCvdType', CVD_TYPES[s.cvdType] || 0);
   setF('uCvdSeverity', s.cvdSeverity);
 
-  // Frut-style diplopia: -2.8° horizontal / +0.3° vertical, scaled 0-1.
-  const d = s.diplopia / 100;
+  // Frut-style diplopia: -2.8° horizontal / +0.3° vertical. The popup already
+  // sends 0-1 (sliders are divided by 100 in readSettings) — do NOT divide again.
+  const d = s.diplopia || 0;
   const deg2rad = Math.PI / 180;
   setV('uDiplopiaTan', Math.tan(-2.8 * deg2rad) * d, Math.tan(0.3 * deg2rad) * d);
 }
@@ -241,6 +242,11 @@ function captureAndFreeze(done) {
   const canvas = ensureOverlayCanvas();
   resizeCanvas(canvas);
   initGL(canvas);
+
+  // Hide any live overlay before grabbing the frame: captureVisibleTab
+  // captures everything painted in the tab, and re-capturing our own frozen
+  // overlay would bake a stale/doubled image into the new frame.
+  canvas.style.display = 'none';
 
   chrome.runtime.sendMessage({ type: 'vuarbit-capture' }, (resp) => {
     if (chrome.runtime.lastError || !resp || resp.error || !resp.dataUrl) {
@@ -391,6 +397,13 @@ function removeRealtime() {
 // ---------------------------------------------------------------- orchestration
 
 function applyAll() {
+  // While a freeze overlay is live, slider changes update the condition
+  // uniforms in place instead of killing the frozen frame — the capture is
+  // still a valid input, only the pathology changes.
+  if (settings.enabled && settings.mode === 'freeze' && freezeActive) {
+    applyShaderSettings();
+    return;
+  }
   exitFreeze();
   if (settings.enabled && settings.mode === 'realtime') {
     applyRealtime();
