@@ -22,6 +22,7 @@ function test(name, fn) {
 test('manifest.json valid, minimal permissions, hotkeys, referenced files exist', () => {
   const m = JSON.parse(read('manifest.json'));
   assert.equal(m.manifest_version, 3);
+  assert.ok(m.description.length <= 132, `manifest description too long (${m.description.length} > 132)`);
   assert.ok(!m.permissions.includes('tabs'), 'should not request broad "tabs" permission');
   assert.ok(m.permissions.includes('activeTab'));
   assert.ok(m.permissions.includes('storage'));
@@ -94,8 +95,9 @@ test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, M
   assert.equal(sh.formatSnellen(1), '20/400');
   assert.equal(sh.computeAcuityBlurUV(0), 0);
   const bHalf = sh.computeAcuityBlurUV(0.5);
+  const b200 = sh.computeAcuityBlurUV(0.77);
   const bFull = sh.computeAcuityBlurUV(1.0);
-  assert.ok(bHalf > 0.002 && bFull > bHalf && bFull <= 0.034);
+  assert.ok(bHalf > 0.004 && b200 >= 0.011 && bFull > b200 && bFull <= 0.034);
 
   // Sawtooth MLN: decelerating slow drift slows down, saccade return peaks at clamp (0.011)
   const earlySlow = sh.sampleMlnWaveform(0.1 / 2.5);
@@ -134,6 +136,7 @@ test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, M
     assert.deepEqual([...applied.pausedHosts], ['example.com']);
     assert.equal(sh.detectPresetId(applied), p.id, `detectPresetId failed for ${p.id}`);
   }
+  assert.equal(sh.applyPreset(sh.DEFAULT_SETTINGS, 'amd').acuityLoss, 0, 'AMD preset must spare peripheral acuity');
   assert.equal(sh.detectPresetId({ glaucoma: 0.33, amd: 0.22 }), 'custom');
   assert.equal(sh.extractHost('https://WWW.YouTube.com/watch?v=1'), 'www.youtube.com');
   assert.equal(sh.extractHost('file:///tmp/a.html'), 'file://');
@@ -388,12 +391,22 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
 
   const rtHost = html.children.find((n) => n.id === 'vuarbit-realtime');
   assert.ok(rtHost && rtHost.popoverOpen, '#vuarbit-realtime must be promoted to Top Layer');
+  const rtOpticalCss = rtHost.children[0] ? rtHost.children[0].style.cssText : '';
+  assert.ok(!rtOpticalCss.includes('sepia('), 'achromatopsia must suppress cataract sepia in realtime');
+  assert.ok(!rtOpticalCss.includes('255,212,202'), 'achromatopsia must desaturate pink albinism veil in realtime');
+  assert.ok(rtOpticalCss.includes('contrast('), 'high acuityLoss must apply contrast sensitivity drop in realtime');
 
   // Open floating HUD via hotkey command -> must stack ABOVE #vuarbit-realtime in Top Layer
   msgListeners[0]({ kind: 'vuarbit', type: 'command', command: 'toggle-hud' }, {}, () => {});
   const hud = html.children.find((n) => n.id === 'vuarbit-hud');
   assert.ok(hud && hud.popoverOpen, 'HUD should open in Top Layer');
   assert.equal(topLayer[topLayer.length - 1], hud, 'HUD must sit above realtime overlay in Top Layer');
+  const hudAxisRow = hud.shadowRoot.querySelector('[data-row="astigmatismAxis"]');
+  assert.equal(hudAxisRow.style.display, 'none', 'astigmatismAxis must stay hidden in realtime mode');
+  const hudDipRow = hud.shadowRoot.querySelector('[data-row="diplopia"]');
+  assert.equal(hudDipRow.style.display, 'none', 'diplopia slider must stay hidden in realtime mode');
+  const customOpt = hud.shadowRoot.querySelector('[data-key="preset"]').children.find((o) => o.value === 'custom');
+  assert.ok(customOpt && customOpt.disabled && customOpt.hidden, 'Custom preset option must be disabled and hidden');
 
   // Dragging sliders in HUD while Realtime is active must NEVER hide/re-show HUD popover
   const hidesBeforeDrag = hud.hidePopoverCount;
@@ -442,6 +455,23 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   presetEl.dispatch('change');
   assert.equal(getStored().vuarbit.glaucoma, 0.65);
   assert.equal(getStored().vuarbit.amd, 0);
+
+  // Low Vision (20/200) in Realtime applies realistic blur (>= 5px at 800px height) + contrast drop
+  presetEl.value = 'low_vision';
+  presetEl.dispatch('change');
+  const lvHost = html.children.find((n) => n.id === 'vuarbit-realtime');
+  const lvCss = lvHost && lvHost.children[0] ? lvHost.children[0].style.cssText : '';
+  const lvBlurMatch = lvCss.match(/blur\(([0-9.]+)px\)/);
+  assert.ok(lvBlurMatch && parseFloat(lvBlurMatch[1]) >= 5.0, `low_vision realtime blur too mild: ${lvCss}`);
+  assert.ok(lvCss.includes('contrast('), 'low_vision realtime must include contrast sensitivity drop');
+
+  // Ocular Albinism takes max(acuityPx, albinismPx) instead of summing them
+  presetEl.value = 'albinism';
+  presetEl.dispatch('change');
+  const albHost = html.children.find((n) => n.id === 'vuarbit-realtime');
+  const albCss = albHost && albHost.children[0] ? albHost.children[0].style.cssText : '';
+  const albBlurMatch = albCss.match(/blur\(([0-9.]+)px\)/);
+  assert.ok(albBlurMatch && parseFloat(albBlurMatch[1]) < 3.0, `albinism realtime double-counted blur: ${albCss}`);
   // Re-enable full suite before testing fullscreen below
   msgListeners[0](
     {
@@ -492,6 +522,30 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   );
   msgListeners[0]({ kind: 'vuarbit', type: 'command', command: 'toggle-enabled' }, {}, () => {});
   assert.equal(getStored().vuarbit.enabled, true, 'toggle-enabled in dismissed freeze mode must capture, not disable');
+
+  // Selecting any preset in Freeze mode (via HUD or apply captureIfNotFrozen) auto-enables and freezes.
+  msgListeners[0](
+    { kind: 'vuarbit', type: 'apply', settings: { enabled: false, mode: 'freeze' } },
+    {},
+    () => {},
+  );
+  presetEl.value = 'low_vision';
+  presetEl.dispatch('change');
+  assert.equal(getStored().vuarbit.enabled, true, 'picking preset in freeze mode must auto-enable');
+  assert.equal(getStored().vuarbit.acuityLoss, 0.77);
+  assert.equal(hudDipRow.style.display, '', 'diplopia slider must be visible in freeze mode');
+
+  const asyncCap = msgListeners[0](
+    {
+      kind: 'vuarbit',
+      type: 'apply',
+      captureIfNotFrozen: true,
+      settings: { enabled: true, mode: 'freeze', glaucoma: 0.65 },
+    },
+    {},
+    () => {},
+  );
+  assert.equal(asyncCap, true, 'captureIfNotFrozen in uncaptured freeze mode must trigger async capture');
 });
 
 test('background.js works in both Chromium SW and Firefox event page & updates ON/II badge', () => {

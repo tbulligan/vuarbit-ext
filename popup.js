@@ -31,15 +31,19 @@ function selectedMode() {
 
 function populatePresets() {
   const sel = $('preset');
-  const addOpt = (value, text) => {
+  const addOpt = (value, text, disabled = false) => {
     const o = document.createElement('option');
     o.value = value;
     o.textContent = text;
+    if (disabled) {
+      o.disabled = true;
+      o.hidden = true;
+    }
     sel.appendChild(o);
   };
   addOpt('none', 'None (clear)');
   for (const p of PRESETS) addOpt(p.id, p.label);
-  addOpt('custom', 'Custom');
+  addOpt('custom', 'Custom', true);
 }
 
 function readSettings(changedId) {
@@ -116,7 +120,6 @@ function syncOutputs(sOpt) {
   if (astOut) astOut.textContent = `${astD.toFixed(2)} D`;
   const axOut = $('astigmatismAxis').parentElement.querySelector('output');
   if (axOut) axOut.textContent = `${$('astigmatismAxis').value}°`;
-  $('astigAxisRow').style.display = astD > 0 ? '' : 'none';
   if (sOpt) $('preset').value = detectPresetId(sOpt);
 }
 
@@ -124,6 +127,8 @@ function syncModeVisibility() {
   const mode = selectedMode();
   $('freezeOnly').style.display = mode === 'freeze' ? '' : 'none';
   $('realtimeOnly').style.display = mode === 'realtime' ? '' : 'none';
+  const astD = parseFloat($('astigmatismD').value) || 0;
+  $('astigAxisRow').style.display = astD > 0 && mode === 'freeze' ? '' : 'none';
 }
 
 function activeTab(cb) {
@@ -161,7 +166,7 @@ function sendToTab(payload, done) {
   });
 }
 
-function push(changedId, immediate = true) {
+function push(changedId, immediate = true, opts = null) {
   const s = readSettings(changedId);
   syncOutputs(s);
   syncModeVisibility();
@@ -174,11 +179,20 @@ function push(changedId, immediate = true) {
     saveTimer = setTimeout(() => chrome.storage.local.set({ vuarbit: s }), 120);
   }
 
-  sendToTab({ kind: 'vuarbit', type: 'apply', settings: s }, (ok, err) => {
+  const captureIfNotFrozen = Boolean(opts && opts.captureIfNotFrozen);
+  const payload = { kind: 'vuarbit', type: 'apply', settings: s };
+  if (captureIfNotFrozen) payload.captureIfNotFrozen = true;
+  if (opts && opts.exitFreeze) payload.exitFreeze = true;
+  sendToTab(payload, (ok, resp) => {
+    if (resp && resp.error === 'cancelled') return;
     if (!ok) {
-      $('status').textContent = 'Page cannot be filtered: ' + err;
+      $('status').textContent = 'Page cannot be filtered: ' + resp;
+    } else if (resp && resp.ok === false) {
+      $('status').textContent = 'Capture failed: ' + (resp.error || 'unknown');
     } else if (isHostPaused(s, currentHost)) {
       $('status').textContent = `Paused on ${currentHost}. Click Resume site to re-enable here.`;
+    } else if (captureIfNotFrozen && s.mode === 'freeze') {
+      $('status').textContent = 'Overlay shown. Click or Esc to exit.';
     } else {
       $('status').textContent = s.enabled ? '' : 'Overlay is OFF — click Vision Overlay above to activate.';
     }
@@ -202,11 +216,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const val = $('preset').value;
     if (val === 'custom') return;
     const base = readSettings('preset');
-    const next = val === 'none'
+    let next = val === 'none'
       ? sanitizeSettings({ ...DEFAULT_SETTINGS, enabled: base.enabled, mode: base.mode, pausedHosts: base.pausedHosts })
       : applyPreset(base, val);
+    const autoFreeze = val !== 'none' && next.mode === 'freeze';
+    if (autoFreeze) {
+      next = sanitizeSettings({ ...next, enabled: true });
+      if (isHostPaused(next, currentHost)) next = toggleHostPaused(next, currentHost);
+    }
     writeSettings(next);
-    push('preset', true);
+    push('preset', true, { captureIfNotFrozen: autoFreeze, exitFreeze: val === 'none' });
   });
 
   $('pauseSite').addEventListener('click', () => {
@@ -252,6 +271,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     $('status').textContent = 'Capturing…';
     sendToTab({ kind: 'vuarbit', type: 'capture', settings: s }, (ok, resp) => {
+      if (resp && resp.error === 'cancelled') return;
       if (!ok) {
         $('status').textContent = resp === 'not-injectable'
           ? 'Open a normal website first (https://…). Browser-internal pages cannot be filtered.'

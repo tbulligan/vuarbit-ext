@@ -241,16 +241,16 @@ vec3 sampleOD(
     col.b = texture2D(tColorOD, clamp(baseUv - cOff, vec2(0.001), vec2(0.999))).b;
   }
 
-  // Smooth crossfade into pre-blurred quarter-res OD (sigma ~0.0139 UV); dampen under horizontal slit so vertical detail survives
+  // [vuarbit-ext] Smooth crossfade into pre-blurred quarter-res OD (sigma ~0.0073 UV) with 24-tap fine disk so crisp 2D web text never grains
   float slitPreserve = clamp((1.0 - slitAspect.y) * 2.0, 0.0, 1.0);
-  float heavyBlurMix = smoothstep(0.010, 0.022, isoBlurUV) * mix(1.0, 0.55, slitPreserve);
-  float fineBlurUV = min(isoBlurUV, 0.012);
-  float blurDrive = fineBlurUV + motionSmearUV;
+  float heavyBlurMix = smoothstep(0.0055, 0.0135, isoBlurUV) * mix(1.0, 0.55, slitPreserve);
+  float fineBlurUV = min(isoBlurUV, 0.009);
+  float blurDrive = fineBlurUV + astBlurUV + motionSmearUV;
 
   if (heavyBlurMix < 0.995 && blurDrive > 0.00012) {
     vec3 acc = vec3(0.0);
     float wSum = 0.0;
-    const int TAPS = 12;
+    const int TAPS = 24;
     for (int i = 0; i < TAPS; i++) {
       float fi = float(i);
       float r = sqrt((fi + 0.5) / float(TAPS));
@@ -273,65 +273,73 @@ vec3 sampleOD(
   }
 
   if (heavyBlurMix > 0.005) {
-    // Extra 4-tap wide gather over pre-blurred target yields smooth ~2.8 deg +13 D aphakic blur with zero text leakage
-    float extraR = max(0.0, isoBlurUV - 0.022) * 0.65;
-    vec3 heavy = vec3(0.0);
-    for (int j = 0; j < 4; j++) {
-      float ang = float(j) * 1.5707963 + angleSeed * 0.5;
-      vec2 hOff = (vec2(cos(ang), sin(ang)) * extraR + astDir * (cos(ang) * astBlurUV * 0.5)) * invAspect;
-      heavy += texture2D(tBlurOD, clamp(baseUv + hOff, vec2(0.003), vec2(0.997))).rgb;
+    // [vuarbit-ext] 8-tap wide gather over pre-blurred target yields smooth 20/200..20/400 defocus with zero grain
+    float extraR = max(0.0, isoBlurUV - 0.012) * 1.1;
+    vec3 heavy;
+    if (extraR + astBlurUV > 0.0005) {
+      heavy = vec3(0.0);
+      for (int j = 0; j < 8; j++) {
+        float ang = float(j) * 0.78539816 + angleSeed * 0.5;
+        vec2 hOff = (vec2(cos(ang), sin(ang)) * extraR + astDir * (cos(ang) * astBlurUV * 0.5)) * invAspect;
+        heavy += texture2D(tBlurOD, clamp(baseUv + hOff, vec2(0.003), vec2(0.997))).rgb;
+      }
+      heavy *= 0.125;
+    } else {
+      heavy = texture2D(tBlurOD, clamp(baseUv, vec2(0.003), vec2(0.997))).rgb;
     }
-    heavy *= 0.25;
     col = mix(col, heavy, heavyBlurMix);
   }
 
-  // Subtle directional 123-deg astigmatism micro-edge artifact (damped when heavy +13 D blur already dominates)
+  // [vuarbit-ext] Directional astigmatism meridional ghost along axis (damped when heavy blur dominates)
   if (heavyBlurMix < 0.85 && astBlurUV > 0.0001) {
     vec2 astEdgeOff = astDir * astBlurUV * invAspect;
     vec3 astGhost = 0.5 * (
       texture2D(tColorOD, clamp(baseUv + astEdgeOff, vec2(0.001), vec2(0.999))).rgb +
       texture2D(tColorOD, clamp(baseUv - astEdgeOff, vec2(0.001), vec2(0.999))).rgb
     );
-    col = mix(col, astGhost, 0.06 * (1.0 - heavyBlurMix));
+    col = mix(col, astGhost, 0.18 * (1.0 - heavyBlurMix));
   }
 
-  // Astigmatism & corneal HOAs (linear HDR before ACES + sRGB; above matte paper & backlit charts so only lamps/point lights/windows flare)
+  // [vuarbit-ext] SDR-calibrated astigmatism & corneal HOA streaks gated on dark surround so white web pages never wash out
   if (hoaStrength > 0.01) {
-    float hoaLo = mix(1.05, 1.65, clamp(uAmbientLight, 0.0, 1.0));
-    float hoaHi = mix(2.20, 2.75, clamp(uAmbientLight, 0.0, 1.0));
-    float jitter = fract(angleSeed * 0.15915494);
-    vec3 flare = vec3(0.0);
-    // 1. Continuous IGN-jittered directional astigmatic light streaks along meridian (outer tail uses tBlurOD -> zero dotted headlights)
-    const int STREAK_STEPS = 8;
-    for (int s = 0; s < STREAK_STEPS; s++) {
-      float t = (float(s) + 0.35 + jitter * 0.65) / float(STREAK_STEPS);
-      float rad = 0.0025 + t * t * 0.036;
-      float w = exp(-t * 2.45) * 0.072;
-      vec2 dA = astDir * rad * invAspect;
-      vec2 uvP = clamp(baseUv + dA, vec2(0.003), vec2(0.997));
-      vec2 uvN = clamp(baseUv - dA, vec2(0.003), vec2(0.997));
-      vec3 cPos = s >= 2 ? texture2D(tBlurOD, uvP).rgb : texture2D(tColorOD, uvP).rgb;
-      vec3 cNeg = s >= 2 ? texture2D(tBlurOD, uvN).rgb : texture2D(tColorOD, uvN).rgb;
-      float loS = s >= 2 ? hoaLo * 0.55 : hoaLo;
-      float hiS = s >= 2 ? hoaHi * 0.85 : hoaHi;
-      float bPos = pow(smoothstep(loS, hiS, dot(cPos, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-      float bNeg = pow(smoothstep(loS, hiS, dot(cNeg, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-      flare += (cPos * bPos + cNeg * bNeg) * w;
-    }
-    // 2. Smooth spherical-aberration halo (via pre-blurred tBlurOD) + tapered asymmetric coma tail
     vec3 haloBase = texture2D(tBlurOD, clamp(baseUv, vec2(0.003), vec2(0.997))).rgb;
-    float haloB = pow(smoothstep(hoaLo * 0.45, hoaHi * 0.85, dot(haloBase, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-    flare += haloBase * haloB * 0.24;
+    float darkSurround = 1.0 - smoothstep(0.20, 0.55, dot(haloBase, vec3(0.2126, 0.7152, 0.0722)));
+    if (darkSurround > 0.01) {
+      float hoaLo = mix(0.55, 0.65, clamp(uAmbientLight, 0.0, 1.0));
+      float hoaHi = mix(0.95, 1.02, clamp(uAmbientLight, 0.0, 1.0));
+      float jitter = fract(angleSeed * 0.15915494);
+      vec3 flare = vec3(0.0);
+      // 1. Continuous IGN-jittered directional astigmatic light streaks along meridian (outer tail uses tBlurOD -> zero dotted headlights)
+      const int STREAK_STEPS = 8;
+      for (int s = 0; s < STREAK_STEPS; s++) {
+        float t = (float(s) + 0.35 + jitter * 0.65) / float(STREAK_STEPS);
+        float rad = 0.0025 + t * t * 0.036;
+        float w = exp(-t * 2.45) * 0.072;
+        vec2 dA = astDir * rad * invAspect;
+        vec2 uvP = clamp(baseUv + dA, vec2(0.003), vec2(0.997));
+        vec2 uvN = clamp(baseUv - dA, vec2(0.003), vec2(0.997));
+        vec3 cPos = s >= 2 ? texture2D(tBlurOD, uvP).rgb : texture2D(tColorOD, uvP).rgb;
+        vec3 cNeg = s >= 2 ? texture2D(tBlurOD, uvN).rgb : texture2D(tColorOD, uvN).rgb;
+        float loS = s >= 2 ? hoaLo * 0.55 : hoaLo;
+        float hiS = s >= 2 ? hoaHi * 0.85 : hoaHi;
+        float bPos = pow(smoothstep(loS, hiS, dot(cPos, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+        float bNeg = pow(smoothstep(loS, hiS, dot(cNeg, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+        flare += (cPos * bPos + cNeg * bNeg) * w;
+      }
+      // 2. Smooth spherical-aberration halo (via pre-blurred tBlurOD) + tapered asymmetric coma tail
+      float haloB = pow(smoothstep(hoaLo * 0.45, hoaHi * 0.85, dot(haloBase, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+      flare += haloBase * haloB * 0.24;
 
-    vec2 comaAxis = normalize(astDir + vec2(0.28, -0.46));
-    for (int j = 0; j < 3; j++) {
-      float ct = (float(j) + 0.4 + jitter * 0.6) / 3.0;
-      vec3 comaCol = texture2D(tColorOD, clamp(baseUv + comaAxis * (0.004 + ct * 0.020) * invAspect, vec2(0.001), vec2(0.999))).rgb;
-      float comaB = pow(smoothstep(hoaLo, hoaHi, dot(comaCol, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-      flare += comaCol * comaB * exp(-ct * 2.0) * 0.065;
+      vec2 comaAxis = normalize(astDir + vec2(0.28, -0.46));
+      for (int j = 0; j < 3; j++) {
+        float ct = (float(j) + 0.4 + jitter * 0.6) / 3.0;
+        vec3 comaCol = texture2D(tColorOD, clamp(baseUv + comaAxis * (0.004 + ct * 0.020) * invAspect, vec2(0.001), vec2(0.999))).rgb;
+        float comaB = pow(smoothstep(hoaLo, hoaHi, dot(comaCol, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+        flare += comaCol * comaB * exp(-ct * 2.0) * 0.065;
+      }
+
+      col += flare * (hoaStrength * darkSurround);
     }
-
-    col += flare * hoaStrength;
   }
 
   col += sampleIolHalo(baseUv, iolHalo, false);
@@ -380,34 +388,37 @@ vec3 sampleOS(vec2 baseUv, float isoBlurUV, float motionSmearUV, vec2 astDirOS, 
     }
   }
 
-  // Bilateral OS HOA glare (continuous 8-step IGN-jittered streak matching OD density + smooth pre-blurred halo)
+  // [vuarbit-ext] Bilateral OS HOA glare (SDR-calibrated & dark-surround gated matching OD)
   if (hoaOS > 0.01) {
-    float hoaLo = mix(1.05, 1.65, clamp(uAmbientLight, 0.0, 1.0));
-    float hoaHi = mix(2.20, 2.75, clamp(uAmbientLight, 0.0, 1.0));
-    float jitter = fract(angleSeed * 0.15915494);
-    vec3 flareOS = vec3(0.0);
-    const int OS_STREAKS = 8;
-    for (int s = 0; s < OS_STREAKS; s++) {
-      float t = (float(s) + 0.35 + jitter * 0.65) / float(OS_STREAKS);
-      float rad = 0.0025 + t * t * 0.036;
-      float w = exp(-t * 2.4) * 0.078;
-      vec2 dA = astDirOS * rad * invAspect;
-      vec2 uvP = clamp(baseUv + dA, vec2(0.003), vec2(0.997));
-      vec2 uvN = clamp(baseUv - dA, vec2(0.003), vec2(0.997));
-      vec3 cPos = uHasNonDomRT > 0.5 ? texture2D(tColorNonDom, uvP).rgb : (s >= 2 ? texture2D(tBlurOD, uvP).rgb : texture2D(tColorOD, uvP).rgb);
-      vec3 cNeg = uHasNonDomRT > 0.5 ? texture2D(tColorNonDom, uvN).rgb : (s >= 2 ? texture2D(tBlurOD, uvN).rgb : texture2D(tColorOD, uvN).rgb);
-      float loS = (uHasNonDomRT < 0.5 && s >= 2) ? hoaLo * 0.55 : hoaLo;
-      float hiS = (uHasNonDomRT < 0.5 && s >= 2) ? hoaHi * 0.85 : hoaHi;
-      float bPos = pow(smoothstep(loS, hiS, dot(cPos, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-      float bNeg = pow(smoothstep(loS, hiS, dot(cNeg, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-      flareOS += (cPos * bPos + cNeg * bNeg) * w;
-    }
     vec3 haloOS = uHasNonDomRT > 0.5
       ? texture2D(tColorNonDom, clamp(baseUv, vec2(0.003), vec2(0.997))).rgb
       : texture2D(tBlurOD, clamp(baseUv, vec2(0.003), vec2(0.997))).rgb;
-    float haloB = pow(smoothstep(hoaLo * 0.45, hoaHi * 0.85, dot(haloOS, vec3(0.2126, 0.7152, 0.0722))), 1.5);
-    flareOS += haloOS * haloB * 0.28;
-    col += flareOS * hoaOS;
+    float darkSurroundOS = 1.0 - smoothstep(0.20, 0.55, dot(haloOS, vec3(0.2126, 0.7152, 0.0722)));
+    if (darkSurroundOS > 0.01) {
+      float hoaLo = mix(0.55, 0.65, clamp(uAmbientLight, 0.0, 1.0));
+      float hoaHi = mix(0.95, 1.02, clamp(uAmbientLight, 0.0, 1.0));
+      float jitter = fract(angleSeed * 0.15915494);
+      vec3 flareOS = vec3(0.0);
+      const int OS_STREAKS = 8;
+      for (int s = 0; s < OS_STREAKS; s++) {
+        float t = (float(s) + 0.35 + jitter * 0.65) / float(OS_STREAKS);
+        float rad = 0.0025 + t * t * 0.036;
+        float w = exp(-t * 2.4) * 0.078;
+        vec2 dA = astDirOS * rad * invAspect;
+        vec2 uvP = clamp(baseUv + dA, vec2(0.003), vec2(0.997));
+        vec2 uvN = clamp(baseUv - dA, vec2(0.003), vec2(0.997));
+        vec3 cPos = uHasNonDomRT > 0.5 ? texture2D(tColorNonDom, uvP).rgb : (s >= 2 ? texture2D(tBlurOD, uvP).rgb : texture2D(tColorOD, uvP).rgb);
+        vec3 cNeg = uHasNonDomRT > 0.5 ? texture2D(tColorNonDom, uvN).rgb : (s >= 2 ? texture2D(tBlurOD, uvN).rgb : texture2D(tColorOD, uvN).rgb);
+        float loS = (uHasNonDomRT < 0.5 && s >= 2) ? hoaLo * 0.55 : hoaLo;
+        float hiS = (uHasNonDomRT < 0.5 && s >= 2) ? hoaHi * 0.85 : hoaHi;
+        float bPos = pow(smoothstep(loS, hiS, dot(cPos, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+        float bNeg = pow(smoothstep(loS, hiS, dot(cNeg, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+        flareOS += (cPos * bPos + cNeg * bNeg) * w;
+      }
+      float haloB = pow(smoothstep(hoaLo * 0.45, hoaHi * 0.85, dot(haloOS, vec3(0.2126, 0.7152, 0.0722))), 1.5);
+      flareOS += haloOS * haloB * 0.28;
+      col += flareOS * (hoaOS * darkSurroundOS);
+    }
   }
 
   col += sampleIolHalo(baseUv, iolHaloOS, uHasNonDomRT > 0.5);
@@ -475,6 +486,8 @@ vec3 applyLinearPathologies(vec3 linCol, vec2 uv, vec2 p, vec2 pFovea, bool useN
     linCol = mix(linCol, wideScatter, scatterMix);
     linCol = mix(linCol, vec3(scatterLuma), uCataract * 0.30);
     linCol += wideScatter * (0.28 * uCataract + 0.42 * glareBoost) + polyGhost;
+    // [vuarbit-ext] Continuous soft highlight rolloff prevents hard white clipping without ACES
+    linCol = linCol / (1.0 + max(linCol - 0.85, vec3(0.0)) * (0.55 * uCataract));
     linCol *= exp(-uCataract * vec3(0.06, 0.24, 0.78));
   }
 
@@ -508,6 +521,8 @@ vec3 applyLinearPathologies(vec3 linCol, vec2 uv, vec2 p, vec2 pFovea, bool useN
     linCol += wideAlb * transillumTint * (0.45 * brightScatter * effAlb + 0.35 * veilDrive);
     // Faint iris-transillumination floor only in genuinely bright daylight or blinding direct glare (scaled by local + env brightness)
     linCol += transillumTint * (brightEnv * 0.055 + directGlare * brightScatter * 0.08) * effAlb;
+    // [vuarbit-ext] Continuous soft highlight rolloff prevents hard white clipping without ACES
+    linCol = linCol / (1.0 + max(linCol - 0.80, vec3(0.0)) * (0.65 * effAlb));
   }
 
   // 3. Wet AMD (Taylor 2018): retinal-locked central perceptual missing/blur fill-in & contrast drop (no clichéd black disk until end-stage scar)
@@ -580,7 +595,8 @@ vec3 applyLinearPathologies(vec3 linCol, vec2 uv, vec2 p, vec2 pFovea, bool useN
     float blotch = 0.0;
     float edema = 0.0;
     float vitFloat = 0.0;
-    vec2 vitLag = uEyeOffset * 1.45 + uMlnOffsetUV * vec2(uAspect, 1.0) * 1.8;
+    // [vuarbit-ext] Include mouse/scroll vitreous lag (uFloaterLag) so DR strands drift in Freeze mode too
+    vec2 vitLag = (uEyeOffset + uFloaterLag) * 1.45 + uMlnOffsetUV * vec2(uAspect, 1.0) * 1.8;
     for (int k = 0; k < 7; k++) {
       float fk = float(k);
       vec2 c = vec2(
@@ -1053,7 +1069,7 @@ void main() {
     vec2 astDirOD = eyeIsAphakic > 0.5 ? aphakicAstDir : conoidDir;
     float astBlurOD = eyeIsAphakic > 0.5
       ? (mix(0.011, 0.0010 + inNonDomOnly * 0.0010 + periphFactor * 0.0032, inLens) + decomp * 0.0014) * aphakicAstScale * (1.0 - 0.40 * sq)
-      : (residualAstigD * 0.0012 * conoidAniso * pupilScale + palSwim * 0.0062);
+      : (residualAstigD * 0.0022 * conoidAniso * pupilScale + palSwim * 0.0062);
     float pupilHoaBoost = 1.0 + dimness * 0.75;
     float iolHaloOD = uIolHalo * (0.18 + 0.82 * smoothstep(0.08, 0.88, dimness));
     float hoaOD = (eyeIsAphakic > 0.5
@@ -1169,7 +1185,7 @@ void main() {
     // Low-acuity contrast compression (pivot anchored to local brightness so dark scenes never brighten!) + luminance-gated scotopic rod shift
     float colLuma = dot(colOD, vec3(0.299, 0.587, 0.114));
     float nonBlack = smoothstep(0.004, 0.06, colLuma);
-    float lowAcuityDrop = smoothstep(0.004, 0.018, baseAcuityBlur) * 0.16 * nonBlack;
+    float lowAcuityDrop = smoothstep(0.003, 0.016, baseAcuityBlur) * 0.26 * nonBlack;
     float scotopic = smoothstep(0.20, 0.03, uAmbientLight) * pixelDarkMask * nonBlack;
     float pivot = min(0.5, colLuma * 0.95);
     colOD = mix(colOD, mix(vec3(0.42), colOD, 0.93), inNonDomOnly * nonBlack);

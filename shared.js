@@ -68,17 +68,17 @@
   // extension actually simulates (no aphakic spectacle dynamics).
   const PRESETS = Object.freeze([
     Object.freeze({ id: 'glaucoma', label: 'Glaucoma (moderate)', values: { glaucoma: 0.65 } }),
-    Object.freeze({ id: 'amd', label: 'Macular AMD (wet)', values: { amd: 0.65, acuityLoss: 0.25 } }),
-    Object.freeze({ id: 'cataract', label: 'Dense Cataract', values: { cataract: 0.68, acuityLoss: 0.25 } }),
+    Object.freeze({ id: 'amd', label: 'Macular AMD (wet)', values: { amd: 0.65 } }),
+    Object.freeze({ id: 'cataract', label: 'Dense Cataract', values: { cataract: 0.68 } }),
     Object.freeze({ id: 'dr', label: 'Diabetic Retinopathy', values: { dr: 0.62, acuityLoss: 0.20 } }),
     Object.freeze({ id: 'rp', label: 'Retinitis Pigmentosa', values: { rp: 0.68 } }),
-    Object.freeze({ id: 'albinism', label: 'Ocular Albinism', values: { albinism: 0.65, acuityLoss: 0.35, oscillopsia: true } }),
+    Object.freeze({ id: 'albinism', label: 'Ocular Albinism', values: { albinism: 0.65, acuityLoss: 0.45, oscillopsia: true } }),
     Object.freeze({ id: 'deutan', label: 'Deuteranopia (Red-Green)', values: { cvdType: 'deutan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'protan', label: 'Protanopia (Red-Green)', values: { cvdType: 'protan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'tritan', label: 'Tritanopia (Blue-Yellow)', values: { cvdType: 'tritan', cvdSeverity: 1 } }),
-    Object.freeze({ id: 'achromatopsia', label: 'Achromatopsia (Monochrome)', values: { cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.45, albinism: 0.25 } }),
+    Object.freeze({ id: 'achromatopsia', label: 'Achromatopsia (Monochrome)', values: { cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.54, albinism: 0.25 } }),
     Object.freeze({ id: 'low_vision', label: 'Low Vision (20/200)', values: { acuityLoss: 0.77 } }),
-    Object.freeze({ id: 'astigmatism', label: 'Astigmatism (2.5 D)', values: { astigmatismD: 2.5, astigmatismAxis: 90, acuityLoss: 0.15 } }),
+    Object.freeze({ id: 'astigmatism', label: 'Astigmatism (2.5 D)', values: { astigmatismD: 2.5, astigmatismAxis: 90 } }),
     Object.freeze({ id: 'diplopia_mln', label: 'Diplopia & Nystagmus (Freeze)', preferMode: 'freeze', values: { diplopia: 0.85, oscillopsia: true, acuityLoss: 0.15 } }),
   ]);
 
@@ -91,12 +91,13 @@
     return t <= 0 ? 1.0 : Math.pow(0.05, t);
   }
 
-  // Exact curve from ../vuarbit/src/personas.js computeAcuityBlurUV.
+  // Desktop-FOV calibrated LogMAR blur curve (~28 deg monitor VFOV vs 62 deg 3D
+  // scene): 20/200 (loss 0.77) -> ~0.0123 UV, 20/400 (loss 1.0) -> ~0.0219 UV.
   function computeAcuityBlurUV(loss) {
     const a = acuityLossToDecimal(loss);
     if (a >= 0.999) return 0;
     const marExcess = 1.0 / a - 1.0;
-    return clamp(0.0015 * Math.pow(marExcess, 0.76), 0, 0.034);
+    return clamp(0.0022 * Math.pow(marExcess, 0.78), 0, 0.034);
   }
 
   function formatSnellen(loss) {

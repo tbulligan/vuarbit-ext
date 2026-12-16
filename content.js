@@ -416,7 +416,8 @@ void main() {
       const okV = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
 
       if (okH && okV) {
-        const blurStepUV = 0.0042;
+        // 15-tap sigma=3.3 -> ~0.0073 UV blur (matches 20/200 PSF & smooth cataract/AMD gather)
+        const blurStepUV = 0.0022;
         const aspect = img.width / Math.max(1, img.height);
         gl.useProgram(blurProg);
         gl.viewport(0, 0, bw, bh);
@@ -450,7 +451,7 @@ void main() {
     bctx.save();
     bctx.filter = 'none';
     bctx.drawImage(img, 0, 0, bw, bh);
-    bctx.filter = `blur(${Math.max(2, Math.round(bh * 0.014))}px)`;
+    bctx.filter = `blur(${Math.max(2, Math.round(bh * 0.0073))}px)`;
     bctx.drawImage(img, 0, 0, bw, bh);
     bctx.restore();
     gl.activeTexture(gl.TEXTURE2);
@@ -922,20 +923,31 @@ void main() {
     // 3. Full-viewport optical layers via backdrop-filter (acuity/defocus, astigmatism,
     //    cataract, albinism — never touches page position:fixed).
     const minDim = Math.min(window.innerWidth || 1000, window.innerHeight || 1000);
-    const acuityPx = computeAcuityBlurUV(s.acuityLoss) * minDim * 0.45;
-    const astigPx = s.astigmatismD * 0.55;
-    const totalBlur =
-      acuityPx +
-      astigPx +
-      (s.cataract > 0 ? s.cataract * 5.5 + Math.max(0, (s.cataract - 0.84) / 0.16) * 18 : 0) +
-      (s.albinism > 0 ? s.albinism * s.albinism * 3.5 : 0);
+    const acuityPx = computeAcuityBlurUV(s.acuityLoss) * minDim * 0.58;
+    const albinismPx = s.albinism > 0 ? s.albinism * s.albinism * 3.5 : 0;
+    const astigPx = s.astigmatismD * 0.85;
+    const cataractPx = s.cataract > 0
+      ? s.cataract * 5.5 + Math.max(0, (s.cataract - 0.84) / 0.16) * 18
+      : 0;
+    const totalBlur = Math.max(acuityPx, albinismPx) + astigPx + cataractPx;
+
+    // Desaturate Top-Layer optical veils under Achromatopsia (body CVD filter runs underneath).
+    const mono = s.cvdType === 'achromatopsia' ? clamp(s.cvdSeverity, 0, 1) : 0;
+    const monoRgb = (r, g, b) => {
+      const l = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
+      return `${Math.round(r + (l - r) * mono)},${Math.round(g + (l - g) * mono)},${Math.round(b + (l - b) * mono)}`;
+    };
 
     const bfParts = [];
     if (totalBlur > 0.05) bfParts.push(`blur(${totalBlur.toFixed(2)}px)`);
+    if (s.acuityLoss > 0.35) {
+      const lowAcuityDrop = clamp((s.acuityLoss - 0.35) / 0.65, 0, 1) * 0.22;
+      bfParts.push(`contrast(${(1 - lowAcuityDrop).toFixed(3)})`);
+    }
     if (s.cataract > 0) {
       bfParts.push(`contrast(${(1 - 0.38 * s.cataract).toFixed(3)})`);
       bfParts.push(`brightness(${(1 + 0.14 * s.cataract).toFixed(3)})`);
-      bfParts.push(`sepia(${(0.42 * s.cataract).toFixed(3)})`);
+      if (mono < 0.995) bfParts.push(`sepia(${(0.42 * s.cataract * (1 - mono)).toFixed(3)})`);
     }
     if (s.albinism > 0) {
       bfParts.push(`brightness(${(1 + 0.35 * s.albinism).toFixed(3)})`);
@@ -943,11 +955,15 @@ void main() {
     }
     const veilBg = [];
     if (s.cataract > 0) {
-      veilBg.push(`linear-gradient(rgba(246,232,196,${(0.24 * s.cataract).toFixed(3)}), rgba(246,232,196,${(0.24 * s.cataract).toFixed(3)}))`);
+      const catCol = monoRgb(246, 232, 196);
+      const catA = (0.24 * s.cataract).toFixed(3);
+      veilBg.push(`linear-gradient(rgba(${catCol},${catA}), rgba(${catCol},${catA}))`);
     }
     if (s.albinism > 0) {
+      const albIn = monoRgb(255, 248, 244);
+      const albOut = monoRgb(255, 212, 202);
       veilBg.push(
-        `radial-gradient(circle at 50% 50%, rgba(255,248,244,${(0.12 * s.albinism).toFixed(3)}) 18%, rgba(255,212,202,${(0.34 * s.albinism).toFixed(3)}) 92%)`,
+        `radial-gradient(circle at 50% 50%, rgba(${albIn},${(0.12 * s.albinism).toFixed(3)}) 18%, rgba(${albOut},${(0.34 * s.albinism).toFixed(3)}) 92%)`,
       );
     }
     if (bfParts.length || veilBg.length) {
@@ -1312,24 +1328,38 @@ void main() {
     const presetSel = document.createElement('select');
     presetSel.dataset.key = 'preset';
     presetSel.style.maxWidth = '175px';
-    const addPresetOpt = (val, text) => {
+    const addPresetOpt = (val, text, disabled = false) => {
       const opt = document.createElement('option');
       opt.value = val;
       opt.textContent = text;
+      if (disabled) {
+        opt.disabled = true;
+        opt.hidden = true;
+      }
       presetSel.appendChild(opt);
     };
     addPresetOpt('none', 'None (clear)');
     for (const p of PRESETS) addPresetOpt(p.id, p.label);
-    addPresetOpt('custom', 'Custom');
+    addPresetOpt('custom', 'Custom', true);
     presetSel.addEventListener('change', () => {
       const val = presetSel.value;
       if (val === 'custom') return;
-      settings = val === 'none'
+      let next = val === 'none'
         ? sanitizeSettings({ ...DEFAULT_SETTINGS, enabled: settings.enabled, mode: settings.mode, pausedHosts: settings.pausedHosts })
         : applyPreset(settings, val);
+      let shouldCapture = false;
+      if (val === 'none' && freezeActive) {
+        exitFreeze();
+      } else if (val !== 'none' && next.mode === 'freeze') {
+        next = sanitizeSettings({ ...next, enabled: true });
+        const host = getPageHost();
+        if (isHostPaused(next, host)) next = toggleHostPaused(next, host);
+        shouldCapture = !freezeActive;
+      }
+      settings = next;
       hudLastCvdType = settings.cvdType;
       syncHud();
-      persistAndApply(false, true);
+      persistAndApply(shouldCapture, true);
     });
     presetRow.append(presetSpan, presetSel);
     card.appendChild(presetRow);
@@ -1470,7 +1500,9 @@ void main() {
     byKey('astigmatismAxis').value = String(s.astigmatismAxis);
     outOf('astigmatismAxis').textContent = `${s.astigmatismAxis}°`;
     const axisRow = hudRoot.querySelector('[data-row="astigmatismAxis"]');
-    if (axisRow) axisRow.style.display = s.astigmatismD > 0 ? '' : 'none';
+    if (axisRow) axisRow.style.display = s.astigmatismD > 0 && s.mode === 'freeze' ? '' : 'none';
+    const dipRow = hudRoot.querySelector('[data-row="diplopia"]');
+    if (dipRow) dipRow.style.display = s.mode === 'freeze' ? '' : 'none';
     if (hudStatusEl && !capturing && !freezeActive) {
       if (paused) hudStatusEl.textContent = `Paused on ${host}. Click Resume to re-enable here.`;
       else hudStatusEl.textContent = s.enabled ? '' : 'Overlay is OFF — toggle ON above or Alt+Shift+V.';
@@ -1541,7 +1573,7 @@ void main() {
     if (doCapture) {
       if (hudStatusEl) hudStatusEl.textContent = 'Capturing…';
       captureAndFreeze((res) => {
-        if (!hudStatusEl) return;
+        if (!hudStatusEl || (res && res.error === 'cancelled')) return;
         hudStatusEl.textContent = res && res.ok
           ? 'Frozen. Click or Esc to exit.'
           : 'Capture failed: ' + ((res && res.error) || 'unknown');
@@ -1636,6 +1668,12 @@ void main() {
     hasExternalUpdate = true;
     if (msg.type === 'apply') {
       settings = sanitizeSettings(msg.settings);
+      if (msg.exitFreeze) exitFreeze();
+      if (msg.captureIfNotFrozen && isActiveHere() && settings.mode === 'freeze' && !freezeActive) {
+        if (hudOpen) syncHud();
+        captureAndFreeze((res) => sendResponse(res));
+        return true;
+      }
       applyAll();
       sendResponse({ ok: true });
     } else if (msg.type === 'capture') {

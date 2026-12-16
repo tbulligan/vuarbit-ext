@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Vuarbit Vision Overlay",
   "version": "0.3.0",
-  "description": "Simulate low-vision conditions on any web page (including fullscreen video) using the Vuarbit optics engine. Freeze mode runs the real GLSL shader; realtime mode composites live CSS/SVG layers.",
+  "description": "Simulate low-vision conditions on any web page or fullscreen video using the Vuarbit optical shader and live CSS overlays.",
   "homepage_url": "https://vuarbit.bulligan.com",
   "icons": {
     "16": "icons/icon-16.png",
