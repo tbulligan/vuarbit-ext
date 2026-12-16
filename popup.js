@@ -77,7 +77,7 @@ function sendToTab(payload, done) {
     }
     chrome.tabs.sendMessage(tab.id, payload, (resp) => {
       if (!chrome.runtime.lastError) {
-        done(true);
+        done(true, resp);
         return;
       }
       chrome.scripting.executeScript(
@@ -87,12 +87,12 @@ function sendToTab(payload, done) {
             done(false, 'inject-failed: ' + chrome.runtime.lastError.message);
             return;
           }
-          chrome.tabs.sendMessage(tab.id, payload, () => {
+          chrome.tabs.sendMessage(tab.id, payload, (resp2) => {
             if (chrome.runtime.lastError) {
               done(false, 'send-failed: ' + chrome.runtime.lastError.message);
               return;
             }
-            done(true);
+            done(true, resp2);
           });
         },
       );
@@ -121,11 +121,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('capture').addEventListener('click', () => {
     $('status').textContent = 'Capturing…';
-    sendToTab({ kind: 'vuarbit', type: 'capture' }, (ok, err) => {
+    sendToTab({ kind: 'vuarbit', type: 'capture' }, (ok, resp) => {
       if (!ok) {
-        $('status').textContent = err === 'not-injectable'
+        $('status').textContent = resp === 'not-injectable'
           ? 'Open a normal website first (https://…). Browser-internal pages cannot be filtered.'
-          : 'Capture failed: ' + err;
+          : 'Capture failed: ' + resp;
+        return;
+      }
+      if (resp && resp.ok === false) {
+        $('status').textContent = 'Capture failed: ' + (resp.error || 'unknown');
         return;
       }
       $('status').textContent = 'Overlay shown. Click or Esc to exit.';

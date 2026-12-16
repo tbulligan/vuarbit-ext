@@ -226,21 +226,27 @@ function resizeCanvas(canvas) {
   }
 }
 
-async function captureAndFreeze() {
+function captureAndFreeze(done) {
   const canvas = ensureOverlayCanvas();
   resizeCanvas(canvas);
   initGL(canvas);
 
   chrome.runtime.sendMessage({ type: 'vuarbit-capture' }, (resp) => {
     if (chrome.runtime.lastError || !resp || resp.error || !resp.dataUrl) {
-      console.warn('[vuarbit] capture failed:',
-        chrome.runtime.lastError ? chrome.runtime.lastError.message : resp && resp.error);
+      const err = chrome.runtime.lastError
+        ? chrome.runtime.lastError.message
+        : (resp && resp.error) || 'no-data';
+      console.warn('[vuarbit] capture failed:', err);
       exitFreeze();
+      if (done) done({ ok: false, error: err });
       return;
     }
     const img = new Image();
     img.onload = () => {
-      if (!gl || !texColor) return;
+      if (!gl || !texColor) {
+        if (done) done({ ok: false, error: 'gl-not-ready' });
+        return;
+      }
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, texColor);
@@ -250,6 +256,10 @@ async function captureAndFreeze() {
       t0 = performance.now();
       cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(renderFrame);
+      if (done) done({ ok: true });
+    };
+    img.onerror = () => {
+      if (done) done({ ok: false, error: 'image-decode-failed' });
     };
     img.src = resp.dataUrl;
   });
@@ -280,13 +290,15 @@ function cvdFilterValue(type, severity) {
     rows.push(row.join(' '));
   }
   rows.push('0 0 0 1 0');
-  return rows.join(' / ');
+  // feColorMatrix accepts space- or comma-separated values only; no slashes.
+  return rows.join(' ');
 }
 
 function applyRealtime() {
   removeRealtime();
   const s = settings;
   const parts = [];
+  realtimeNodes = [];
 
   if (s.cvdType !== 'none' && s.cvdSeverity > 0) {
     const value = cvdFilterValue(s.cvdType, s.cvdSeverity);
@@ -305,7 +317,7 @@ function applyRealtime() {
       filter.appendChild(m);
       svg.appendChild(filter);
       document.documentElement.appendChild(svg);
-      realtimeNodes = [svg];
+      realtimeNodes.push(svg);
       parts.push('url(#vuarbit-cvd)');
     }
   }
@@ -323,7 +335,6 @@ function applyRealtime() {
 
   if (parts.length) {
     document.documentElement.style.filter = parts.join(' ');
-    if (!realtimeNodes) realtimeNodes = [];
   }
 
   // Scotoma / veiling masks as gradient layers on one overlay div.
@@ -361,9 +372,9 @@ function removeRealtime() {
     for (const n of realtimeNodes) n.remove();
     realtimeNodes = null;
   }
-  if (document.documentElement.id) {
-    document.documentElement.style.filter = '';
-  }
+  // Always clear: a stale filter chain is what made blur/sepia stick after
+  // dialing sliders back to 0 or disabling.
+  document.documentElement.style.filter = '';
 }
 
 // ---------------------------------------------------------------- orchestration
@@ -382,16 +393,22 @@ function applyAll() {
 if (!window.__vuarbitLoaded) {
   window.__vuarbitLoaded = true;
 
-  chrome.runtime.onMessage.addListener((msg) => {
+  // Every handled message must answer via sendResponse; otherwise the popup
+  // sees "The message port closed before a response was received" and treats
+  // a successful apply/capture as a failure.
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || msg.kind !== 'vuarbit') return;
     if (msg.type === 'apply') {
       settings = { ...DEFAULT_SETTINGS, ...msg.settings };
       applyAll();
       if (settings.enabled && settings.mode === 'freeze' && msg.autocapture) {
-        captureAndFreeze();
+        captureAndFreeze((res) => sendResponse(res));
+        return true; // async response
       }
+      sendResponse({ ok: true });
     } else if (msg.type === 'capture') {
-      captureAndFreeze();
+      captureAndFreeze((res) => sendResponse(res));
+      return true; // async response
     }
   });
 
