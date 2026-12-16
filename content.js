@@ -170,7 +170,16 @@ function initGL(canvas) {
     if (uniformLocs.tColorNonDom) gl.uniform1i(uniformLocs.tColorNonDom, 0);
     if (uniformLocs.tDepthNonDom) gl.uniform1i(uniformLocs.tDepthNonDom, 1);
 
+    // Set every table default BEFORE condition overrides. Unset WebGL uniforms
+    // default to 0 — with uExposure=0 the tone mapper outputs pure black.
+    for (const [name, spec] of Object.entries(UNIFORM_TABLE)) {
+      const l = uniformLocs[name];
+      if (!l || spec === 'tex') continue;
+      if (spec[0] === 'f') gl.uniform1f(l, spec[1]);
+      else gl.uniform2f(l, spec[1], spec[2]);
+    }
     applyShaderSettings();
+    resizeCanvas(canvas);
   }).catch((err) => console.error('[vuarbit]', err));
 }
 
@@ -219,10 +228,12 @@ function resizeCanvas(canvas) {
     canvas.width = w;
     canvas.height = h;
     if (gl) gl.viewport(0, 0, w, h);
-    if (uniformLocs) {
-      if (uniformLocs.uResolution) gl.uniform2f(uniformLocs.uResolution, w, h);
-      if (uniformLocs.uAspect) gl.uniform1f(uniformLocs.uAspect, w / h);
-    }
+  }
+  // Always (re)set: on first capture GL may not be ready inside the resize
+  // branch, which would leave uResolution/uAspect at stale/zero values.
+  if (uniformLocs) {
+    if (uniformLocs.uResolution) gl.uniform2f(uniformLocs.uResolution, w, h);
+    if (uniformLocs.uAspect) gl.uniform1f(uniformLocs.uAspect, w / h);
   }
 }
 
