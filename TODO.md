@@ -1,5 +1,18 @@
 # TODO — Vuarbit Vision Overlay (extension)
 
+## Store release
+
+- [x] Chrome Web Store listing submitted (2026-12-20); in review —
+  broad-host-permissions in-depth review expected, keep `<all_urls>`.
+- [ ] Watch for CWS review outcome; respond from the submission kit
+  (single-purpose text and per-permission justifications are drafted).
+- [ ] Edge Add-ons: deferred — Partner Center requires a customer-visible
+  address; revisit only with a correspondence/virtual business address.
+  Package, tile, copy, and privacy URL are ready to reuse.
+- [ ] After CWS approval: verify the live listing (privacy URL points to
+  this repo's `PRIVACY.md`, contact alias `vuarbit@bulligan.com`
+  receiving mail).
+
 ## Firefox support (deferred)
 
 - [ ] Test the extension in Firefox 162 before claiming cross-browser
@@ -16,7 +29,7 @@
 - [ ] Add `browser_specific_settings.gecko.id` to `manifest.json`
   (required for AMO signing; not needed for local testing).
 - [ ] Extend `scripts/pack.mjs` to emit `dist/vuarbit-ext-firefox.zip`
-  (name already referenced in `STORE_LISTING.md`).
+  (name per the store submission kit, kept outside the repo).
 
 ## Potential `vuarbit-core` extraction
 
