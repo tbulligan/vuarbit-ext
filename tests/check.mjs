@@ -501,6 +501,20 @@ await test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work an
   presetEl.dispatch('change');
   assert.equal(getStored().vuarbit.glaucoma, 0.65);
   assert.equal(getStored().vuarbit.amd, 0);
+  // Glaucoma preset in Realtime reaches full 1.0 opaque core plateaus without layer opacity throttling
+  const glaucHost = html.children.find((n) => n.id === 'vuarbit-realtime');
+  const glaucLayer = glaucHost && glaucHost.children[0];
+  assert.ok(glaucLayer && glaucLayer.style.cssText.includes('backdrop-filter:blur('), 'glaucoma realtime must apply backdrop-filter blur');
+  assert.ok(!glaucLayer.style.cssText.includes('opacity:'), 'glaucoma realtime must not throttle layer opacity');
+  assert.ok(!glaucLayer.style.cssText.includes('background:'), 'glaucoma realtime must keep background off backdrop-filter node');
+  assert.ok(glaucLayer.style.maskImage.includes('rgba(0,0,0,1.00) 52%'), 'glaucoma realtime mask must include solid opaque plateaus');
+  assert.equal((glaucLayer.style.maskImage.match(/radial-gradient\(/g) || []).length, 6, 'glaucoma 0.65 must include bilateral superior/inferior lobes + concentric constriction');
+  // Low glaucoma (<=0.11) leaves maskParts empty -> must not mount unmasked backdrop-filter; 1.0 skips blur under solid black
+  msgListeners[0]({ kind: 'vuarbit', type: 'apply', settings: { enabled: true, mode: 'realtime', glaucoma: 0.05 } }, {}, () => {});
+  assert.equal(glaucHost.children.length, 0, 'low glaucoma with empty maskParts must not mount unmasked blur layer');
+  msgListeners[0]({ kind: 'vuarbit', type: 'apply', settings: { enabled: true, mode: 'realtime', glaucoma: 1 } }, {}, () => {});
+  assert.equal(glaucHost.children.length, 1, 'glaucoma 1.0 must skip backdrop-filter behind opaque black');
+  assert.ok(!glaucHost.children[0].style.cssText.includes('backdrop-filter'), 'glaucoma 1.0 layer must be black fill only');
 
   // Low Vision (20/200) in Realtime applies realistic blur (>= 5px at 800px height) + contrast drop
   presetEl.value = 'low_vision';

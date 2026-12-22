@@ -1078,27 +1078,46 @@ void main() {
     // 4. Glaucoma (Crabb 2013 + Crabb & Viswanathan 2005): bilateral asymmetric Bjerrum arcuate + nasal-step fill-in; dark > 72%.
     if (s.glaucoma > 0.005) {
       const g = s.glaucoma;
-      const adv = Math.max(0, Math.min(1, (g - 0.56) / 0.39));
-      const clearPct = Math.max(4, 58 * (1 - adv));
-      const edgePct = clearPct + (22 - 14 * adv);
-      const supVal = Math.min(1, g * 1.45);
-      const supOp = supVal.toFixed(2);
-      const osInfOp = Math.max(0, Math.min(1, (g - 0.18) / 0.42)).toFixed(2);
-      const advOp = Math.max(0, Math.min(1, (g - 0.50) / 0.32)).toFixed(2);
-      const fill = addLayer(
-        `backdrop-filter:blur(${(10 + 14 * g).toFixed(1)}px) saturate(${(1 - 0.72 * g).toFixed(2)}) contrast(${(1 - 0.28 * g).toFixed(2)});` +
-        `-webkit-backdrop-filter:blur(${(10 + 14 * g).toFixed(1)}px) saturate(${(1 - 0.72 * g).toFixed(2)}) contrast(${(1 - 0.28 * g).toFixed(2)});` +
-        `background:rgba(128,128,128,${(0.16 * g).toFixed(3)});opacity:${Math.min(1, g * 1.4).toFixed(3)};`,
-      );
-      setMask(
-        fill,
-        // OD superior-left nasal step & Bjerrum arch + OS superior-right & asymmetric inferior-right arcuate + late constriction
-        `radial-gradient(ellipse 36% 24% at 18% 28%, rgba(0,0,0,${supOp}) 0%, transparent 82%),` +
-        `radial-gradient(ellipse 34% 16% at 46% 24%, rgba(0,0,0,${supOp}) 0%, transparent 78%),` +
-        `radial-gradient(ellipse 32% 22% at 84% 26%, rgba(0,0,0,${(supVal * 0.82).toFixed(2)}) 0%, transparent 80%),` +
-        `radial-gradient(ellipse 34% 24% at 82% 72%, rgba(0,0,0,${osInfOp}) 0%, transparent 80%),` +
-        `radial-gradient(circle at 50% 50%, transparent ${clearPct.toFixed(1)}%, rgba(0,0,0,${advOp}) ${edgePct.toFixed(1)}%)`,
-      );
+      const smooth = (e0, e1, x) => {
+        const t = clamp((x - e0) / (e1 - e0), 0, 1);
+        return t * t * (3 - 2 * t);
+      };
+      // Match vision.frag.glsl two-stage transition (stage1 hits 100% blur by
+      // lossMask=0.48): opaque core plateaus and full layer opacity prevent
+      // sharp-pixel punch-through; keep background off the backdrop-filter node.
+      const supArch = smooth(0.10, 0.44, g);
+      const supOd = smooth(0.20, 0.50, g);
+      const supOs = smooth(0.22, 0.52, g);
+      const infOs = smooth(0.28, 0.54, g);
+      const infOd = smooth(0.48, 0.68, g);
+      const adv = smooth(0.56, 0.95, g);
+      const advOp = smooth(0.52, 0.76, g);
+      const blindBlur = smooth(0.92, 0.97, g);
+      const grow = 0.80 + 0.30 * smooth(0.28, 0.74, g);
+      const lobe = (rx, ry, cx, cy, op, plateau) => {
+        if (op <= 0.005) return null;
+        const c = `rgba(0,0,0,${op.toFixed(2)})`;
+        return `radial-gradient(ellipse ${(rx * grow).toFixed(1)}% ${(ry * grow).toFixed(1)}% at ${cx}% ${cy}%, ${c} 0%, ${c} ${plateau}%, transparent 100%)`;
+      };
+      const maskParts = [
+        lobe(42, 38, 8, 22, supOd, 52),
+        lobe(34, 16, 48, 23, supArch, 42),
+        lobe(40, 38, 92, 22, supOs, 50),
+        lobe(42, 38, 88, 76, infOs, 52),
+        lobe(40, 36, 12, 76, infOd, 50),
+      ].filter(Boolean);
+      if (advOp > 0.005 || blindBlur > 0.005) {
+        const clearPct = 42 * (1 - adv) + 2 * adv;
+        const edgePct = clearPct + (18 * (1 - adv) + 6 * adv);
+        maskParts.push(
+          `radial-gradient(circle at 50% 50%, rgba(0,0,0,${blindBlur.toFixed(2)}) ${clearPct.toFixed(1)}%, rgba(0,0,0,${Math.max(advOp, blindBlur).toFixed(2)}) ${edgePct.toFixed(1)}%)`,
+        );
+      }
+      if (maskParts.length && g < 1) {
+        const bf = `blur(${(10 + 16 * g).toFixed(1)}px) saturate(${(1 - 0.68 * g).toFixed(2)}) contrast(${(1 - 0.24 * g).toFixed(2)}) brightness(${(1 - 0.08 * g).toFixed(2)})`;
+        const fill = addLayer(`backdrop-filter:${bf};-webkit-backdrop-filter:${bf};`);
+        setMask(fill, maskParts.join(','));
+      }
       if (g > 0.72) {
         const end = Math.min(1, (g - 0.72) / 0.28);
         const darkIn = (26 * (1 - end)).toFixed(1);
