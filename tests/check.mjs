@@ -56,7 +56,7 @@ await test('all JS files parse cleanly', () => {
   }
 });
 
-await test('UNIFORM_TABLE in content.js matches all 72 uniforms in vision.frag.glsl', () => {
+await test('UNIFORM_TABLE in content.js matches all 73 uniforms in vision.frag.glsl', () => {
   const frag = read('vision.frag.glsl');
   const shaderUniforms = new Map();
   for (const [, type, name] of frag.matchAll(/^uniform\s+(\w+)\s+(\w+)\s*;/gm)) {
@@ -81,7 +81,7 @@ await test('UNIFORM_TABLE in content.js matches all 72 uniforms in vision.frag.g
       (st === 'vec2' && jt === "['v'");
     assert.ok(ok, `uniform type mismatch for ${name}: shader=${st} js=${jt}`);
   }
-  assert.equal(shaderUniforms.size, 72);
+  assert.equal(shaderUniforms.size, 73);
 });
 
 await test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, Machado CVD', () => {

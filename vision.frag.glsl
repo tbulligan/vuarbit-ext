@@ -53,6 +53,7 @@ uniform float uFloaterScale;
 uniform vec2 uFloaterLag;
 uniform vec2 uFloaterLagSlow;
 uniform float uGlaucoma;
+uniform float uGlaucomaOther;
 uniform float uAmd;
 uniform float uAlbinism;
 uniform float uCataract;
@@ -624,29 +625,98 @@ vec3 computeAmdMasks(vec2 pFovea) {
   return vec3(scotomaMask, coreMask, scotomaR);
 }
 
+vec3 evalGlaucomaEye(vec2 pFovea, float gRaw, float eyeSign) {
+  float g = clamp(gRaw, 0.0, 1.0);
+  if (g <= 0.005) return vec3(0.0);
+  // OD (+1): nasal = left (-x), temporal = right (+x); OS (-1): mirrored with natural inter-eye asymmetry
+  float nasalX = -pFovea.x * eyeSign;
+  float r = length(pFovea);
+  float gAng = r > 1e-4 ? atan(pFovea.y, nasalX) : 0.0;
+  float isOS = step(0.0, -eyeSign);
+  float phase = isOS * 1.65;
+
+  // Organic RNFL bundle patchiness (multi-frequency, avoids radial ring symmetry & clear holes inside nasal step)
+  float patchTex = clamp(
+    0.88 + 0.14 * sin(gAng * 3.0 + 0.7 + phase) * cos(r * 11.0 - 0.4 + phase * 0.5)
+         + 0.10 * sin(nasalX * 9.0 + pFovea.y * 8.0 + 0.5 + phase),
+    0.72,
+    1.12
+  );
+
+  // Horizontal nasal raphe with subtle organic undulation (RNFL bundles respect y = 0 nasally)
+  float rapheY = pFovea.y + 0.018 * sin(nasalX * 11.0 + phase);
+  float supRaphe = smoothstep(-0.028, 0.038, rapheY);
+  float infRaphe = 1.0 - smoothstep(-0.038, 0.028, rapheY);
+
+  // Superior Bjerrum arcuate + superior Ronne nasal step (dominant in OD, slightly shifted in OS)
+  float supWeight = mix(1.0, 0.86, isOS);
+  float supArcW = mix(0.085, 0.185, smoothstep(0.15, 0.78, g));
+  float rSupArc = length(vec2((nasalX - 0.04) * 0.78, (pFovea.y - (0.02 + 0.03 * isOS)) * 1.05));
+  float dSupArc = (rSupArc - (0.25 + 0.02 * isOS)) / supArcW;
+  float supDiscReach = smoothstep(-0.28, -0.02, nasalX);
+  float supArcuate = exp(-(dSupArc * dSupArc)) * supRaphe * supDiscReach * patchTex;
+
+  float nasalEdge = mix(0.32, 0.10, smoothstep(0.12, 0.72, g));
+  float supNasalStep = supRaphe * smoothstep(nasalEdge, nasalEdge + 0.18, nasalX)
+    * smoothstep(0.14, 0.28, r) * patchTex;
+  float supField = clamp(max(supArcuate, supNasalStep * smoothstep(0.12, 0.52, g)), 0.0, 1.0)
+    * smoothstep(0.03, 0.44, g) * supWeight;
+
+  // Asymmetric inferior arcuate + inferior-nasal step (emerges earlier in OS for authentic non-mirrored bilateral POAG)
+  float infStart = mix(0.38, 0.18, isOS);
+  float infOnset = smoothstep(infStart, infStart + 0.40, g);
+  float infArcW = mix(0.08, 0.175, smoothstep(0.32, 0.86, g));
+  float rInfArc = length(vec2((nasalX - 0.06) * 0.80, (pFovea.y + 0.04) * 1.08));
+  float dInfArc = (rInfArc - 0.28) / infArcW;
+  float infArcuate = exp(-(dInfArc * dInfArc)) * infRaphe * smoothstep(-0.20, 0.10, nasalX) * patchTex;
+  float infNasalEdge = mix(0.26, 0.16, isOS);
+  float infNasalStep = infRaphe * smoothstep(infNasalEdge, infNasalEdge + 0.18, nasalX)
+    * smoothstep(0.18, 0.32, r) * patchTex;
+  float infField = clamp(max(infArcuate * 0.92, infNasalStep * 0.88), 0.0, 1.0) * infOnset;
+
+  // Advanced constriction (>56%): spares temporal crescent & central macular island until late stage (>80%)
+  float adv = smoothstep(0.56, 0.95, g);
+  float tempCrescent = smoothstep(0.22, 0.46, -nasalX) * (1.0 - smoothstep(0.16, 0.34, abs(pFovea.y)))
+    * (1.0 - smoothstep(0.76, 0.94, g));
+  float constrictR = mix(0.58, 0.03, adv);
+  float constrictW = mix(0.22, 0.055, adv);
+  float effR = r + max(0.0, nasalX) * 0.16 - tempCrescent * 0.28;
+  float advPeriph = smoothstep(constrictR, constrictR + constrictW, effR) * smoothstep(0.50, 0.82, g);
+
+  // Central foveal preservation until late-stage macular split (>70%)
+  float foveaClearR = mix(0.132, 0.015, smoothstep(0.70, 0.96, g));
+  float foveaGuard = smoothstep(foveaClearR * 0.70, foveaClearR * 1.35, r);
+
+  float rawLoss = max(max(supField, infField), advPeriph);
+  float totalBlind = smoothstep(0.92, 1.0, g);
+  float lossMask = clamp(max(rawLoss * foveaGuard, totalBlind), 0.0, 1.0);
+
+  // Subtle end-stage dimming follows scotoma geometry (no circular RP blackout ring at moderate POAG)
+  float endStage = smoothstep(0.72, 0.96, g);
+  float outerDark = clamp(lossMask * smoothstep(mix(0.26, 0.02, endStage), mix(0.54, 0.10, endStage), r) * endStage * 0.92, 0.0, 1.0);
+  return vec3(lossMask, outerDark, totalBlind);
+}
+
 vec3 computeGlaucomaMasks(vec2 pFovea) {
   float domSign = abs(uXrEye) > 0.5 ? uXrEye : mix(1.0, -1.0, step(0.5, uDomIsOS));
-  float nasalX = -pFovea.x * domSign;
-  float r = length(pFovea);
-  float gAng = r > 1e-4 ? atan(pFovea.y, pFovea.x) : 0.0;
-  float rArc = length(vec2(pFovea.x * 0.85, pFovea.y * 1.15));
-  float dArc = (rArc - 0.27) / 0.11;
-  float arcPatch = 0.76 + 0.24 * sin(gAng * 5.0 + 0.6) * cos(gAng * 3.0 - 0.9);
-  float nasalStep = smoothstep(0.02, 0.20, nasalX) * smoothstep(0.14, 0.32, r) * (1.0 - smoothstep(0.18, 0.34, abs(pFovea.y - 0.05)));
-  float bjerrumBand = max(
-    exp(-(dArc * dArc)) * smoothstep(-0.18, 0.18, nasalX) * smoothstep(0.06, 0.18, abs(pFovea.y) + max(0.0, nasalX) * 0.45) * arcPatch,
-    nasalStep * 0.72
-  );
-  float periphStart = mix(0.58, 0.0, clamp(uGlaucoma / 0.95, 0.0, 1.0));
-  float periphWidth = mix(0.24, 0.06, smoothstep(0.65, 0.98, uGlaucoma));
-  float periphMask = smoothstep(periphStart, periphStart + periphWidth, r);
-  float lossMask = clamp(max(periphMask, bjerrumBand * smoothstep(0.15, 0.65, uGlaucoma) * 0.92) * smoothstep(0.02, 0.35, uGlaucoma), 0.0, 1.0);
-  float endStage = smoothstep(0.68, 0.96, uGlaucoma);
-  float darkInner = mix(0.28, 0.015, endStage);
-  float darkOuter = mix(0.62, 0.09, endStage);
-  float outerDark = smoothstep(darkInner, darkOuter, r) * endStage;
-  float totalBlind = smoothstep(0.92, 1.0, uGlaucoma);
-  return vec3(lossMask, outerDark, totalBlind);
+  vec3 mA = evalGlaucomaEye(pFovea, uGlaucoma, domSign);
+  // 2D binocular mode (Both eyes open): Crabb & Viswanathan (2005) Integrated Visual Field + binocular summation/rivalry loss
+  if (uGlaucomaOther >= 0.0 && abs(uXrEye) < 0.5) {
+    vec3 mB = evalGlaucomaEye(pFovea, uGlaucomaOther, -domSign);
+    float gMin = min(clamp(uGlaucoma, 0.0, 1.0), clamp(uGlaucomaOther, 0.0, 1.0));
+    float fellowCarry = mix(0.28, 0.78, smoothstep(0.05, 0.70, gMin));
+    float lossMask = clamp(max(min(mA.x, mB.x), max(mA.x, mB.x) * fellowCarry), 0.0, 1.0);
+    float outerDark = clamp(max(min(mA.y, mB.y), max(mA.y, mB.y) * fellowCarry * 0.85), 0.0, 1.0);
+    float totalBlind = min(mA.z, mB.z);
+    return vec3(lossMask, outerDark, totalBlind);
+  }
+  return mA;
+}
+
+vec3 capScotomaTap(vec3 c) {
+  float y = max(0.0, dot(c, vec3(0.2126, 0.7152, 0.0722)));
+  float softY = y <= 1.45 ? y : (1.45 + (y - 1.45) / (1.0 + (y - 1.45) * 4.0));
+  return y > 1e-4 ? c * (softY / y) : vec3(0.0);
 }
 
 vec2 drCloudCenter(float fk) {
@@ -765,10 +835,12 @@ vec3 applyLinearPathologies(vec3 linCol, vec2 uv, vec2 p, vec2 pFovea, bool useN
     float coreMask = amdM.y;
     float scotomaR = amdM.z;
 
-    // Sample surrounding intact ring for perceptual cortical filling-in + heavy central blur wash
+    // Sample surrounding intact ring for perceptual cortical filling-in + heavy central blur wash (HDR-capped so bright lamps don't glare inside scotoma)
     vec2 ringDir = rFov > 1e-4 ? (pFovea / rFov) : vec2(1.0, 0.0);
     vec2 ringOff = ringDir * (scotomaR * 0.65) * invAspect;
-    vec3 fillCol = (0.55 * sampleBlurEye(uv, useNonDom) + 0.45 * sampleBlurEye(uv + ringOff, useNonDom)) * sunTint;
+    vec3 amdCenter = capScotomaTap(sampleBlurEye(uv, useNonDom) * sunTint);
+    vec3 amdRing = capScotomaTap(sampleBlurEye(uv + ringOff, useNonDom) * sunTint);
+    vec3 fillCol = 0.55 * amdCenter + 0.45 * amdRing;
     float fillLuma = dot(fillCol, vec3(0.2126, 0.7152, 0.0722));
     vec3 mutedFill = mix(fillCol, vec3(fillLuma * 0.84), 0.56 + 0.36 * uAmd);
     // Early macular contrast sensitivity drop on Pelli-Robson / fine central print
@@ -782,26 +854,78 @@ vec3 applyLinearPathologies(vec3 linCol, vec2 uv, vec2 p, vec2 pFovea, bool useN
     retinalVis *= (1.0 - amdScotoma);
   }
 
-  // 4. Crabb (2013) Glaucoma: organic patchy Bjerrum arcuate + nasal-step perceptual filling-in; 100% = total blindness (NLP)
-  if (uGlaucoma > 0.005) {
-    float r = length(pFovea);
+  // 4. Crabb (2013) Glaucoma: asymmetric Bjerrum arcuate + Ronne nasal step with HDR-safe cortical filling-in (bilateral IVF in 2D, monocular in VR/preview)
+  if (uGlaucoma > 0.005 || uGlaucomaOther > 0.005) {
     vec3 gM = computeGlaucomaMasks(pFovea);
     float lossMask = gM.x;
     float outerDark = gM.y;
     float totalBlind = gM.z;
 
-    vec2 dirFov = r > 1e-4 ? (pFovea / r) : vec2(1.0, 0.0);
-    vec3 gBlur = 0.5 * (
-      sampleBlurEye(uv, useNonDom) +
-      sampleBlurEye(uv + dirFov * 0.020 * invAspect, useNonDom)
-    ) * sunTint;
-    float gLuma = dot(gBlur, vec3(0.2126, 0.7152, 0.0722));
-    vec3 filled = mix(gBlur, vec3(gLuma), 0.58);
-    filled = mix(filled, vec3(min(gLuma, 0.50)), 0.30);
-    linCol = mix(linCol, filled, lossMask * 0.92);
+    if (lossMask > 0.005) {
+      // Monotonic filled Gaussian-weighted surround fill-in over tBlurOD (center + inner 4 + outer 4; 5-tap on Quest):
+      // all radii <= 1.85 sigma & center-anchored Weber outlier rejection prevent ring/flower halos on point lights
+      vec3 cC = sampleBlurEye(uv, useNonDom) * sunTint;
+      float yC = dot(cC, vec3(0.2126, 0.7152, 0.0722));
+      float rIn = mix(0.010, uFastOptics > 0.5 ? 0.018 : 0.015, lossMask);
+      float dIn = rIn * 0.7071068;
+      float rOut = mix(0.016, 0.026, lossMask);
+      vec3 r0 = sampleBlurEye(uv + vec2( dIn,  dIn) * invAspect, useNonDom) * sunTint;
+      vec3 r1 = sampleBlurEye(uv + vec2(-dIn,  dIn) * invAspect, useNonDom) * sunTint;
+      vec3 r2 = sampleBlurEye(uv + vec2( dIn, -dIn) * invAspect, useNonDom) * sunTint;
+      vec3 r3 = sampleBlurEye(uv + vec2(-dIn, -dIn) * invAspect, useNonDom) * sunTint;
+      float y0 = dot(r0, vec3(0.2126, 0.7152, 0.0722));
+      float y1 = dot(r1, vec3(0.2126, 0.7152, 0.0722));
+      float y2 = dot(r2, vec3(0.2126, 0.7152, 0.0722));
+      float y3 = dot(r3, vec3(0.2126, 0.7152, 0.0722));
+      float ySurr = (y0 + y1 + y2 + y3 - max(max(y0, y1), max(y2, y3))) * 0.333333;
+
+      float yRef = min(yC, ySurr);
+      vec3 r4 = vec3(0.0); vec3 r5 = vec3(0.0); vec3 r6 = vec3(0.0); vec3 r7 = vec3(0.0);
+      float y4 = 0.0; float y5 = 0.0; float y6 = 0.0; float y7 = 0.0;
+      if (uFastOptics < 0.5) {
+        r4 = sampleBlurEye(uv + vec2( rOut,  0.0) * invAspect, useNonDom) * sunTint;
+        r5 = sampleBlurEye(uv + vec2(-rOut,  0.0) * invAspect, useNonDom) * sunTint;
+        r6 = sampleBlurEye(uv + vec2( 0.0,  rOut) * invAspect, useNonDom) * sunTint;
+        r7 = sampleBlurEye(uv + vec2( 0.0, -rOut) * invAspect, useNonDom) * sunTint;
+        y4 = dot(r4, vec3(0.2126, 0.7152, 0.0722));
+        y5 = dot(r5, vec3(0.2126, 0.7152, 0.0722));
+        y6 = dot(r6, vec3(0.2126, 0.7152, 0.0722));
+        y7 = dot(r7, vec3(0.2126, 0.7152, 0.0722));
+        float yOutTrim = (y4 + y5 + y6 + y7 - max(max(y4, y5), max(y6, y7))) * 0.333333;
+        yRef = min(yRef, yOutTrim);
+      }
+      float yLim = yRef * 1.40 + 0.04;
+      float invScale = 4.5 / max(yRef, 0.05);
+      float wC = 0.24 / (1.0 + max(0.0, yC - yLim) * invScale);
+      float w0 = 0.14 / (1.0 + max(0.0, y0 - yLim) * invScale);
+      float w1 = 0.14 / (1.0 + max(0.0, y1 - yLim) * invScale);
+      float w2 = 0.14 / (1.0 + max(0.0, y2 - yLim) * invScale);
+      float w3 = 0.14 / (1.0 + max(0.0, y3 - yLim) * invScale);
+      vec3 capC = capScotomaTap(cC);
+      vec3 fillAcc = capC * wC + capScotomaTap(r0) * w0 + capScotomaTap(r1) * w1 + capScotomaTap(r2) * w2 + capScotomaTap(r3) * w3;
+      float wFill = wC + w0 + w1 + w2 + w3;
+      if (uFastOptics < 0.5) {
+        float w4 = 0.07 / (1.0 + max(0.0, y4 - yLim) * invScale);
+        float w5 = 0.07 / (1.0 + max(0.0, y5 - yLim) * invScale);
+        float w6 = 0.07 / (1.0 + max(0.0, y6 - yLim) * invScale);
+        float w7 = 0.07 / (1.0 + max(0.0, y7 - yLim) * invScale);
+        fillAcc += capScotomaTap(r4) * w4 + capScotomaTap(r5) * w5 + capScotomaTap(r6) * w6 + capScotomaTap(r7) * w7;
+        wFill += w4 + w5 + w6 + w7;
+      }
+
+      vec3 fillMean = fillAcc / max(wFill, 1e-4);
+      float fillLuma = dot(fillMean, vec3(0.2126, 0.7152, 0.0722));
+      // Cortical fill-in drops chromatic saturation & local feature contrast while anchored to local ambient luminance
+      vec3 filled = mix(fillMean, vec3(fillLuma), 0.64);
+      filled = mix(filled, vec3(fillLuma * 0.90), 0.26);
+
+      // Two-stage transition: blur fine detail first, then complete cortical fill-in (zero sharp HDR punch-through)
+      vec3 stage1 = mix(linCol, capC, smoothstep(0.04, 0.48, lossMask));
+      linCol = mix(stage1, filled, smoothstep(0.20, 0.88, lossMask));
+    }
 
     linCol *= (1.0 - max(outerDark, totalBlind));
-    retinalVis *= (1.0 - max(lossMask * 0.92, max(outerDark, totalBlind)));
+    retinalVis *= (1.0 - max(lossMask, max(outerDark, totalBlind)));
   }
 
   // 5. Diabetic Retinopathy: patchy macular edema/scotomas + eye-motion-lagging vitreous-blood floaters; 100% = dense vitreous hemorrhage
@@ -917,7 +1041,7 @@ vec3 applyClosedEyelidConditions(vec3 lidLin, vec2 pFovea, inout float retinalVi
     lidLin *= (1.0 - amdLoss);
     retinalVis *= (1.0 - amdLoss);
   }
-  if (uGlaucoma > 0.005) {
+  if (uGlaucoma > 0.005 || uGlaucomaOther > 0.005) {
     vec3 gM = computeGlaucomaMasks(pFovea);
     float gFinal = max(gM.x * 0.88, max(gM.y, gM.z));
     lidLin *= (1.0 - gFinal);
@@ -1425,7 +1549,8 @@ void main() {
     }
     linOD = applyLinearPathologies(linOD, uvOD, p, pFovea, false, sunFilter, specMult, specAdd, retinalVisOD);
     // Genuine mesopic sensitivity attenuation in linear light for Glaucoma / Wet AMD / DR (strongest on dim unlit targets)
-    float mesopicPath = dimness * mix(0.35, 1.0, pixelDarkMask) * max(max(uGlaucoma, uAmd), uDiabeticRetinopathy * 0.85);
+    float glaucMesopic = uGlaucomaOther >= 0.0 ? 0.5 * (uGlaucoma + uGlaucomaOther) : uGlaucoma;
+    float mesopicPath = dimness * mix(0.35, 1.0, pixelDarkMask) * max(max(glaucMesopic, uAmd), uDiabeticRetinopathy * 0.85);
     linOD *= (1.0 - mesopicPath * 0.48);
     // Transient photostress veiling bloom on sudden dark->bright transitions (gated by intact retina & tinted by sunglasses)
     if (uDazzle > 0.005) {
@@ -1620,7 +1745,8 @@ void main() {
   } // end !uCompareNormal
 
   // Optic-nerve / total-retina blindness gate (NLP in end-stage Glaucoma & Retinitis Pigmentosa)
-  float opticVis = 1.0 - max(smoothstep(0.92, 1.0, uGlaucoma), smoothstep(0.93, 1.0, uRetinitisPigmentosa));
+  float glaucBlindDrive = uGlaucomaOther >= 0.0 ? min(uGlaucoma, uGlaucomaOther) : uGlaucoma;
+  float opticVis = 1.0 - max(smoothstep(0.92, 1.0, glaucBlindDrive), smoothstep(0.93, 1.0, uRetinitisPigmentosa));
 
   // Eyelid closure (R): closes smoothly from top & bottom edges inward; applies ocular pathologies & CVD to inner-lid light
   if (uEyelidClose > 0.005) {

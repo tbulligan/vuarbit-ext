@@ -262,7 +262,7 @@ void main() {
     uMyopiaD: ['f', 0], uPresbyopiaD: ['f', 0], uAstigmatismD: ['f', 0], uAstigmatismAxisRad: ['f', 0],
     uDomIsOS: ['f', 0], uAcuityBlurDom: ['f', 0], uAcuityBlurNonDom: ['f', 0],
     uDiplopiaTan: ['v', 0, 0], uPhospheneScale: ['f', 0], uFloaterScale: ['f', 0],
-    uFloaterLag: ['v', 0, 0], uFloaterLagSlow: ['v', 0, 0], uGlaucoma: ['f', 0], uAmd: ['f', 0],
+    uFloaterLag: ['v', 0, 0], uFloaterLagSlow: ['v', 0, 0], uGlaucoma: ['f', 0], uGlaucomaOther: ['f', -1], uAmd: ['f', 0],
     uAlbinism: ['f', 0], uCataract: ['f', 0], uDiabeticRetinopathy: ['f', 0],
     uRetinitisPigmentosa: ['f', 0], uCvdType: ['f', 0], uCvdSeverity: ['f', 0],
     uOsExtraMyopiaD: ['f', 0], uOsResidualCylD: ['f', 0], uIolHalo: ['f', 0], uDazzle: ['f', 0],
@@ -497,6 +497,7 @@ void main() {
     setF('uAstigmatismD', s.astigmatismD);
     setF('uAstigmatismAxisRad', (s.astigmatismAxis * Math.PI) / 180);
     setF('uGlaucoma', s.glaucoma);
+    setF('uGlaucomaOther', s.glaucoma);
     setF('uAmd', s.amd);
     setF('uCataract', s.cataract);
     setF('uDiabeticRetinopathy', s.dr);
@@ -1074,25 +1075,34 @@ void main() {
       addLayer(`background:${veilBg.join(',')};`);
     }
 
-    // 4. Glaucoma (Crabb 2013): cortical filling-in blur + Bjerrum arcuate; dark > 65%.
+    // 4. Glaucoma (Crabb 2013 + Crabb & Viswanathan 2005): bilateral asymmetric Bjerrum arcuate + nasal-step fill-in; dark > 72%.
     if (s.glaucoma > 0.005) {
       const g = s.glaucoma;
-      const clearPct = Math.max(0, 56 * (1 - g / 0.95));
-      const edgePct = clearPct + (24 - 16 * g);
+      const adv = Math.max(0, Math.min(1, (g - 0.56) / 0.39));
+      const clearPct = Math.max(4, 58 * (1 - adv));
+      const edgePct = clearPct + (22 - 14 * adv);
+      const supVal = Math.min(1, g * 1.45);
+      const supOp = supVal.toFixed(2);
+      const osInfOp = Math.max(0, Math.min(1, (g - 0.18) / 0.42)).toFixed(2);
+      const advOp = Math.max(0, Math.min(1, (g - 0.50) / 0.32)).toFixed(2);
       const fill = addLayer(
         `backdrop-filter:blur(${(10 + 14 * g).toFixed(1)}px) saturate(${(1 - 0.72 * g).toFixed(2)}) contrast(${(1 - 0.28 * g).toFixed(2)});` +
         `-webkit-backdrop-filter:blur(${(10 + 14 * g).toFixed(1)}px) saturate(${(1 - 0.72 * g).toFixed(2)}) contrast(${(1 - 0.28 * g).toFixed(2)});` +
-        `background:rgba(128,128,128,${(0.18 * g).toFixed(3)});opacity:${Math.min(1, g * 1.4).toFixed(3)};`,
+        `background:rgba(128,128,128,${(0.16 * g).toFixed(3)});opacity:${Math.min(1, g * 1.4).toFixed(3)};`,
       );
       setMask(
         fill,
-        `radial-gradient(circle at 50% 50%, transparent ${clearPct.toFixed(1)}%, black ${edgePct.toFixed(1)}%),` +
-        `radial-gradient(ellipse 34% 18% at 42% 33%, rgba(0,0,0,${Math.min(1, g * 1.2).toFixed(2)}) 0%, transparent 72%)`,
+        // OD superior-left nasal step & Bjerrum arch + OS superior-right & asymmetric inferior-right arcuate + late constriction
+        `radial-gradient(ellipse 36% 24% at 18% 28%, rgba(0,0,0,${supOp}) 0%, transparent 82%),` +
+        `radial-gradient(ellipse 34% 16% at 46% 24%, rgba(0,0,0,${supOp}) 0%, transparent 78%),` +
+        `radial-gradient(ellipse 32% 22% at 84% 26%, rgba(0,0,0,${(supVal * 0.82).toFixed(2)}) 0%, transparent 80%),` +
+        `radial-gradient(ellipse 34% 24% at 82% 72%, rgba(0,0,0,${osInfOp}) 0%, transparent 80%),` +
+        `radial-gradient(circle at 50% 50%, transparent ${clearPct.toFixed(1)}%, rgba(0,0,0,${advOp}) ${edgePct.toFixed(1)}%)`,
       );
-      if (g > 0.65) {
-        const end = Math.min(1, (g - 0.65) / 0.35);
-        const darkIn = (30 * (1 - end)).toFixed(1);
-        const darkOut = (65 - 55 * end).toFixed(1);
+      if (g > 0.72) {
+        const end = Math.min(1, (g - 0.72) / 0.28);
+        const darkIn = (26 * (1 - end)).toFixed(1);
+        const darkOut = (56 - 46 * end).toFixed(1);
         const blind = g > 0.92 ? Math.min(1, (g - 0.92) / 0.08) : 0;
         addLayer(
           `background:radial-gradient(circle at 50% 50%, rgba(0,0,0,${blind.toFixed(3)}) ${darkIn}%, rgba(0,0,0,${end.toFixed(3)}) ${darkOut}%);`,

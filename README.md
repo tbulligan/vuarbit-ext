@@ -57,12 +57,17 @@ Produces `dist/vuarbit-ext-chromium.zip` (Chrome Web Store + Edge Add-ons). See
 
 ## Shader sync & checks
 
-`vision.frag.glsl` is `../vuarbit/src/shaders/vision.frag.glsl` with the
-extension patches recorded in `vision.frag.patch`. Re-sync after upstream shader
-changes:
+`vision.frag.glsl` is vendored from upstream
+[`tbulligan/vuarbit`](https://github.com/tbulligan/vuarbit)
+(`src/shaders/vision.frag.glsl`) with the extension patches recorded in
+`vision.frag.patch`. A sibling clone at `../vuarbit` is only needed to re-sync
+the shader (or run the optional patch check in `node tests/check.mjs`, which
+skips if `../vuarbit` is absent).
+
+Re-sync from this repo's root after upstream shader changes:
 
 ```bash
-cp ~/projects/vuarbit/src/shaders/vision.frag.glsl ~/projects/vuarbit-ext/vision.frag.glsl
+cp ../vuarbit/src/shaders/vision.frag.glsl vision.frag.glsl
 git apply vision.frag.patch
 node tests/check.mjs
 ```
