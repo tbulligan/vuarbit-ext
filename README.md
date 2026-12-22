@@ -69,11 +69,11 @@ node tests/check.mjs
 
 ## Vuarbit Ecosystem
 
-| Target | Best For |
-| --- | --- |
-| **[Vuarbit Web & Quest VR](https://vuarbit.bulligan.com/)** | Zero-install 3D clinical scenes & true dual-eye stereo OD/OS VR |
-| **[Vuarbit Vision Overlay (Chrome Web Store)](https://chromewebstore.google.com/detail/vuarbit-vision-overlay/becncnncemhmmkcilhfbjepelccnllil)** *(this repo)* | Live web pages, Figma prototypes, and fullscreen video |
-| **[Vuarbit for ReShade](https://github.com/tbulligan/vuarbit-reshade)** | Single-player PC games and local dev builds with 3D depth |
+| Target | Links | Best For |
+| --- | --- | --- |
+| **Vuarbit Web & Quest VR** | [Live](https://vuarbit.bulligan.com/) · [GitHub](https://github.com/tbulligan/vuarbit) | Zero-install 3D clinical scenes & true dual-eye stereo OD/OS VR |
+| **Vuarbit Vision Overlay** *(this repo)* | [Chrome Web Store](https://chromewebstore.google.com/detail/vuarbit-vision-overlay/becncnncemhmmkcilhfbjepelccnllil) · [GitHub](https://github.com/tbulligan/vuarbit-ext) | Live web pages, Figma prototypes, and fullscreen video |
+| **Vuarbit for ReShade** | [GitHub](https://github.com/tbulligan/vuarbit-reshade) | Single-player PC games and local dev builds with 3D depth |
 
 ## License
 
