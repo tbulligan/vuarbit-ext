@@ -5,6 +5,8 @@ such as YouTube), using the optics engine from
 [Vuarbit](https://vuarbit.bulligan.com). Separate repo on purpose: it is never
 built or served by the main project's GitHub Pages workflow.
 
+![Vuarbit Vision Overlay showing Wet AMD in Freeze mode on a Wikipedia page](docs/wikipedia-wet-amd.png)
+
 ## Modes
 
 | Mode | Engine | Fidelity | Interaction |
@@ -64,6 +66,14 @@ cp ~/projects/vuarbit/src/shaders/vision.frag.glsl ~/projects/vuarbit-ext/vision
 git apply vision.frag.patch
 node tests/check.mjs
 ```
+
+## Vuarbit Ecosystem
+
+| Target | Best For |
+| --- | --- |
+| **[Vuarbit Web & Quest VR](https://vuarbit.bulligan.com/)** | Zero-install 3D clinical scenes & true dual-eye stereo OD/OS VR |
+| **[Vuarbit Vision Overlay (Chrome Web Store)](https://chromewebstore.google.com/detail/vuarbit-vision-overlay/becncnncemhmmkcilhfbjepelccnllil)** *(this repo)* | Live web pages, Figma prototypes, and fullscreen video |
+| **[Vuarbit for ReShade](https://github.com/tbulligan/vuarbit-reshade)** | Single-player PC games and local dev builds with 3D depth |
 
 ## License
 
