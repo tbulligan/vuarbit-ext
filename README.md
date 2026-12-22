@@ -9,10 +9,10 @@ built or served by the main project's GitHub Pages workflow.
 
 | Mode | Engine | Fidelity | Interaction |
 | --- | --- | --- | --- |
-| **Freeze (best fidelity)** | Real `vision.frag.glsl` on a captured frame (WebGL2 linear sRGB + quarter-res GPU Gaussian blur) | Full: Snellen acuity/defocus, astigmatism (+ axis), scotomas (Glaucoma, AMD, DR, RP), Machado CVD, cataract, albinism, floaters, diplopia, 2.5 Hz sawtooth MLN oscillopsia | Page is a frozen filtered frame; click/Esc exits |
-| **Realtime (live approx.)** | Live Top-Layer `backdrop-filter` filling-in layers + Machado `linearRGB` SVG `feColorMatrix` + viscoelastic SVG floaters/DR wisps + sawtooth MLN | Approximation: Snellen acuity/defocus, astigmatism CoC blur, Machado CVD, cataract haze, albinism photophobia, cortical filling-in scotomas, RP border shimmer, drifting floaters/DR wisps, MLN | Fully interactive (including fullscreen video) |
+| **Freeze (best fidelity)** | Real `vision.frag.glsl` on a captured frame (WebGL2 linear sRGB + quarter-res GPU Gaussian blur) | Full: Snellen acuity/defocus, astigmatism (+ axis), scotomas (Glaucoma, AMD, DR, RP), Machado CVD, cataract, albinism, floaters, diplopia, 2.5 Hz sawtooth MLN oscillopsia, 3.8 Hz infantile nystagmus (albinism & achromatopsia) | Page is a frozen filtered frame; click/Esc exits |
+| **Realtime (live approx.)** | Live Top-Layer `backdrop-filter` filling-in layers + Machado `linearRGB` SVG `feColorMatrix` + viscoelastic SVG floaters/DR wisps | Approximation: Snellen acuity/defocus, astigmatism CoC blur, Machado CVD, cataract haze, albinism photophobia, cortical filling-in scotomas, RP border shimmer, drifting floaters/DR wisps | Fully interactive (including fullscreen video) |
 
-Includes **13 clinical presets**, a toolbar **ON / II** status badge, and
+Includes **13 clinical presets** (12 in Realtime; Diplopia & Nystagmus is Freeze-only), a toolbar **ON / II** status badge, and
 **per-site pause** in both the popup and floating HUD.
 
 ## Hotkeys (work in fullscreen video)
@@ -30,11 +30,11 @@ Remappable at `chrome://extensions/shortcuts` (or `edge://extensions/shortcuts`)
 - Freeze mode: no depth buffer exists for a flat page, so depth-driven effects
   (3D defocus, lens near-zone logic) stay inert; the depth texture is pinned to
   the far plane. Everything screen-space works.
-- Realtime mode: less faithful than Freeze (no diplopia, no directional
-  astigmatism streaks, no AMD Amsler metamorphopsia warp); enabling CVD or MLN
-  sets `filter` / `transform` on `<body>` (or `document.fullscreenElement` in
-  fullscreen), which changes containing-block behaviour for `position: fixed`
-  elements inside the page.
+- Realtime mode: less faithful than Freeze (no diplopia, no nystagmus/oscillopsia,
+  no directional astigmatism streaks, no AMD Amsler metamorphopsia warp); enabling
+  CVD sets `filter` on `<body>` (or `document.fullscreenElement` in fullscreen),
+  which changes containing-block behaviour for `position: fixed` elements inside
+  the page.
 
 ## Load unpacked (Edge or Chrome)
 
@@ -43,16 +43,15 @@ Remappable at `chrome://extensions/shortcuts` (or `edge://extensions/shortcuts`)
 3. Open any normal web page or YouTube video, click the toolbar icon or press
    `Alt+Shift+O` to open the floating HUD.
 
-## Store packaging (Chrome, Edge, Firefox)
+## Store packaging (Chrome, Edge)
 
 ```bash
 node tests/check.mjs
 node scripts/pack.mjs
 ```
 
-Produces `dist/vuarbit-ext-chromium.zip` (Chrome Web Store + Edge Add-ons) and
-`dist/vuarbit-ext-firefox.zip` (Firefox AMO). See `STORE_LISTING.md` and
-`PRIVACY.md` for submission copy and permission justifications.
+Produces `dist/vuarbit-ext-chromium.zip` (Chrome Web Store + Edge Add-ons). See
+`PRIVACY.md` for data-handling disclosures.
 
 ## Shader sync & checks
 

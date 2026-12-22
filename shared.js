@@ -54,7 +54,7 @@
     cvdType: 'none',
     cvdSeverity: 0,
     diplopia: 0, // freeze only, 0..1 scales -2.8°/+0.3° split
-    oscillopsia: false, // 2.5 Hz sawtooth MLN jerk drift (freeze + realtime)
+    oscillopsia: false, // freeze only, 2.5 Hz sawtooth MLN jerk drift
     pausedHosts: Object.freeze([]),
   });
 
@@ -67,19 +67,19 @@
   // Universally recognized clinical presets mapped strictly to effects this
   // extension actually simulates (no aphakic spectacle dynamics).
   const PRESETS = Object.freeze([
-    Object.freeze({ id: 'glaucoma', label: 'Glaucoma (moderate)', values: { glaucoma: 0.65 } }),
+    Object.freeze({ id: 'glaucoma', label: 'Glaucoma', values: { glaucoma: 0.65 } }),
     Object.freeze({ id: 'amd', label: 'Macular AMD (wet)', values: { amd: 0.65 } }),
-    Object.freeze({ id: 'cataract', label: 'Dense Cataract', values: { cataract: 0.68 } }),
+    Object.freeze({ id: 'cataract', label: 'Cataract', values: { cataract: 0.68 } }),
     Object.freeze({ id: 'dr', label: 'Diabetic Retinopathy', values: { dr: 0.62, acuityLoss: 0.20 } }),
     Object.freeze({ id: 'rp', label: 'Retinitis Pigmentosa', values: { rp: 0.68 } }),
-    Object.freeze({ id: 'albinism', label: 'Ocular Albinism', values: { albinism: 0.65, acuityLoss: 0.45, oscillopsia: true } }),
+    Object.freeze({ id: 'albinism', label: 'Ocular Albinism', values: { albinism: 0.65, acuityLoss: 0.45 } }),
     Object.freeze({ id: 'deutan', label: 'Deuteranopia (Red-Green)', values: { cvdType: 'deutan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'protan', label: 'Protanopia (Red-Green)', values: { cvdType: 'protan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'tritan', label: 'Tritanopia (Blue-Yellow)', values: { cvdType: 'tritan', cvdSeverity: 1 } }),
     Object.freeze({ id: 'achromatopsia', label: 'Achromatopsia (Monochrome)', values: { cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.54 } }),
     Object.freeze({ id: 'low_vision', label: 'Low Vision (20/200)', values: { acuityLoss: 0.77 } }),
     Object.freeze({ id: 'astigmatism', label: 'Astigmatism (2.5 D)', values: { astigmatismD: 2.5, astigmatismAxis: 90 } }),
-    Object.freeze({ id: 'diplopia_mln', label: 'Diplopia & Nystagmus (Freeze)', preferMode: 'freeze', values: { diplopia: 0.85, oscillopsia: true, acuityLoss: 0.15 } }),
+    Object.freeze({ id: 'diplopia_mln', label: 'Diplopia & Nystagmus', freezeOnly: true, values: { diplopia: 0.85, oscillopsia: true, acuityLoss: 0.15 } }),
   ]);
 
   function clamp(v, lo, hi) {
@@ -138,6 +138,33 @@
 
     const dxDeg = halfAmpDeg * posNorm;
     const velDegS = halfAmpDeg * velNorm * freqHz;
+    return {
+      offsetUV: dxDeg / 62.0,
+      velUV: clamp(Math.abs(velDegS) / 1350.0, 0, 0.011),
+    };
+  }
+
+  // Photophobia / infantile-nystagmus drive (0..1) matching ../vuarbit/src/personas.js:
+  // Ocular Albinism directly, or complete Achromatopsia (rod monochromacy) at 0.35.
+  function computePhotophobiaDrive(raw) {
+    if (!raw || typeof raw !== 'object') return 0;
+    const alb = clamp(Number(raw.albinism ?? 0), 0, 1);
+    const achrom = raw.cvdType === 'achromatopsia'
+      ? clamp(Number(raw.cvdSeverity ?? 0), 0, 1) * 0.35
+      : 0;
+    return Math.max(alb, achrom);
+  }
+
+  // Continuous ~3.8 Hz horizontal infantile pendular/jerk nystagmus matching
+  // ../vuarbit/src/optics.js (calibrated for 2D desktop page reading).
+  function sampleInfantileNystagmus(tSec, photoDrive) {
+    const drive = clamp(Number(photoDrive ?? 0), 0, 1);
+    if (drive <= 0.005) return { offsetUV: 0, velUV: 0 };
+    const ampDeg = drive * 0.95;
+    const omega = 2.0 * Math.PI * 3.8;
+    const phase = tSec * omega;
+    const dxDeg = ampDeg * (Math.sin(phase) + 0.22 * Math.sin(2.0 * phase + 0.4));
+    const velDegS = ampDeg * omega * (Math.cos(phase) + 0.44 * Math.cos(2.0 * phase + 0.4));
     return {
       offsetUV: dxDeg / 62.0,
       velUV: clamp(Math.abs(velDegS) / 1350.0, 0, 0.011),
@@ -210,19 +237,24 @@
     return sanitizeSettings({
       ...DEFAULT_SETTINGS,
       enabled: base.enabled,
-      mode: preset.preferMode || base.mode,
+      mode: preset.freezeOnly ? 'freeze' : base.mode,
       pausedHosts: base.pausedHosts,
       ...preset.values,
     });
   }
 
-  function detectPresetId(raw) {
+  function isNeutralSettings(raw) {
     const s = sanitizeSettings(raw);
-    const isNeutral = CONDITION_KEYS.every((k) => {
+    return CONDITION_KEYS.every((k) => {
       if (k === 'astigmatismAxis') return true;
+      if (k === 'cvdSeverity' && s.cvdType === 'none') return true;
       return s[k] === DEFAULT_SETTINGS[k];
     });
-    if (isNeutral) return 'none';
+  }
+
+  function detectPresetId(raw) {
+    const s = sanitizeSettings(raw);
+    if (isNeutralSettings(s)) return 'none';
     for (const p of PRESETS) {
       const target = sanitizeSettings({ ...DEFAULT_SETTINGS, ...p.values });
       const match = CONDITION_KEYS.every((k) => {
@@ -233,6 +265,56 @@
       if (match) return p.id;
     }
     return 'custom';
+  }
+
+  function resolvePresetValue(raw, mode) {
+    const detected = detectPresetId(raw);
+    if (mode === 'realtime' && PRESETS.some((p) => p.id === detected && p.freezeOnly)) {
+      return 'custom';
+    }
+    return detected;
+  }
+
+  function getActivePresetLabel(raw) {
+    const id = detectPresetId(raw);
+    if (id === 'none') return '';
+    const p = PRESETS.find((x) => x.id === id);
+    return p ? p.label : 'Custom';
+  }
+
+  function populatePresetSelect(sel, mode) {
+    const doc = sel.ownerDocument;
+    sel.replaceChildren();
+    const addOpt = (value, text, disabled = false, hidden = false) => {
+      const o = doc.createElement('option');
+      o.value = value;
+      o.textContent = text;
+      if (disabled) o.disabled = true;
+      if (hidden) o.hidden = true;
+      sel.appendChild(o);
+    };
+    addOpt('none', 'Select a preset…', true, true);
+    const freezeOnly = [];
+    for (const p of PRESETS) {
+      if (mode === 'realtime' && p.freezeOnly) {
+        freezeOnly.push(p);
+        continue;
+      }
+      addOpt(p.id, p.label);
+    }
+    if (freezeOnly.length) {
+      const grp = doc.createElement('optgroup');
+      grp.label = 'Freeze mode only';
+      for (const p of freezeOnly) {
+        const o = doc.createElement('option');
+        o.value = p.id;
+        o.textContent = p.label;
+        o.disabled = true;
+        grp.appendChild(o);
+      }
+      sel.appendChild(grp);
+    }
+    addOpt('custom', 'Custom', true, true);
   }
 
   function extractHost(url) {
@@ -252,6 +334,11 @@
     const h = String(host).toLowerCase();
     const list = raw && Array.isArray(raw.pausedHosts) ? raw.pausedHosts : [];
     return list.includes(h);
+  }
+
+  function canFreezeNow(raw, host) {
+    const s = sanitizeSettings(raw);
+    return s.enabled && s.mode === 'freeze' && !isNeutralSettings(s) && !isHostPaused(s, host);
   }
 
   function toggleHostPaused(raw, host) {
@@ -279,12 +366,19 @@
     computeAcuityBlurUV,
     formatSnellen,
     sampleMlnWaveform,
+    computePhotophobiaDrive,
+    sampleInfantileNystagmus,
     cvdFilterValue,
     sanitizeSettings,
+    isNeutralSettings,
     applyPreset,
     detectPresetId,
+    resolvePresetValue,
+    getActivePresetLabel,
+    populatePresetSelect,
     extractHost,
     isHostPaused,
+    canFreezeNow,
     toggleHostPaused,
     isInjectableUrl,
   });

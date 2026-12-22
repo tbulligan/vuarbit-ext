@@ -1,4 +1,4 @@
-// Build clean release zips for Chrome Web Store / Edge Add-ons and Firefox AMO.
+// Build clean release zip for Chrome Web Store / Edge Add-ons.
 // Zero dependencies. Run: node scripts/pack.mjs
 
 import { execFileSync } from 'node:child_process';
@@ -63,23 +63,5 @@ for (const rel of referenced) {
   }
 }
 
-// 1. Chromium (Chrome Web Store + Microsoft Edge Add-ons)
+// Chromium (Chrome Web Store + Microsoft Edge Add-ons)
 buildZip('chromium', baseManifest);
-
-// 2. Firefox AMO (MV3 event page loads shared.js before background.js; adds gecko metadata)
-const firefoxManifest = {
-  ...baseManifest,
-  background: {
-    scripts: ['shared.js', 'background.js'],
-  },
-  browser_specific_settings: {
-    gecko: {
-      id: 'vuarbit-overlay@bulligan.com',
-      strict_min_version: '125.0',
-      data_collection_permissions: {
-        required: ['none'],
-      },
-    },
-  },
-};
-buildZip('firefox', firefoxManifest);

@@ -3,8 +3,8 @@
 //   freeze   — capture the visible frame once, run vision.frag.glsl via WebGL2
 //              (linear sRGB + quarter-res GPU Gaussian blur). Click/Esc exits.
 //   realtime — live backdrop-filter filling-in masks, Machado (2009) linearRGB
-//              SVG color matrices, sawtooth MLN oscillopsia, RP border shimmer,
-//              and viscoelastic mouse/scroll-lagged DR wisps & floaters.
+//              SVG color matrices, RP border shimmer, and viscoelastic
+//              mouse/scroll-lagged DR wisps & floaters.
 
 (() => {
   // Guard against double injection before any declarations run.
@@ -14,17 +14,22 @@
   const {
     CVD_TYPES,
     DEFAULT_SETTINGS,
-    PRESETS,
     clamp,
     computeAcuityBlurUV,
     formatSnellen,
     sampleMlnWaveform,
+    computePhotophobiaDrive,
+    sampleInfantileNystagmus,
     cvdFilterValue,
     sanitizeSettings,
+    isNeutralSettings,
     applyPreset,
-    detectPresetId,
+    resolvePresetValue,
+    getActivePresetLabel,
+    populatePresetSelect,
     extractHost,
     isHostPaused,
+    canFreezeNow,
     toggleHostPaused,
   } = globalThis.__vuarbitShared;
 
@@ -72,10 +77,6 @@
   let rtCvdMatrix = null;
   let cvdFilterTarget = null;
   let savedCvdFilter = '';
-  let mlnTransformTarget = null;
-  let savedMlnTransform = '';
-  let mlnClipApplied = false;
-  let savedHtmlOverflowX = '';
   let rtResizeTimer = 0;
   let rtPendingRaf = 0;
   let rtRafId = 0;
@@ -83,6 +84,14 @@
   let rtT0 = 0;
   let rtFloaterGroup = null;
   let rtDrWispGroup = null;
+
+  // Freeze status pill & cursor state
+  let freezeBadgeHost = null;
+  let freezeBadgePill = null;
+  let freezeBadgeText = null;
+  let freezeBadgeTimer = 0;
+  let freezeCursorApplied = false;
+  let savedHtmlCursor = '';
 
   // Shared viscoelastic vitreous lag model (damped spring matching optics.js:516)
   let gazeImpulseX = 0;
@@ -101,6 +110,7 @@
   let hudOpen = false;
   let hudStatusEl = null;
   let hudLastCvdType = 'none';
+  let hudPresetMode = '';
   let hudSaveTimer = 0;
 
   // ---------------------------------------------------------------- Top-Layer / Fullscreen helpers
@@ -239,8 +249,9 @@ void main() {
 }`;
 
   const UNIFORM_TABLE = {
-    tColorOD: 'tex', tBlurOD: 'tex', tDepthOD: 'tex', tColorNonDom: 'tex', tDepthNonDom: 'tex',
-    uHasNonDomRT: ['f', 0], uNear: ['f', 0.02], uFar: ['f', 30], uAspect: ['f', 1], uTime: ['f', 0],
+    tColorOD: 'tex', tAcuityOD: 'tex', tBlurOD: 'tex', tEyelid: 'tex', tDepthOD: 'tex',
+    tColorNonDom: 'tex', tDepthNonDom: 'tex',
+    uHasNonDomRT: ['f', 0], uAcuityRtBlur: ['f', 0], uNear: ['f', 0.02], uFar: ['f', 30], uAspect: ['f', 1], uTime: ['f', 0],
     uGlassesOn: ['f', 0], uGlassesSlide: ['f', 0], uGlassesHand: ['f', 0], uGlassesBounce: ['f', 0],
     uSquint: ['f', 0], uEyelidClose: ['f', 0], uEyelidLight: ['f', 0.35], uAmbientLight: ['f', 1],
     uFatigue: ['f', 0], uOcclOD: ['f', 0], uOcclNonDom: ['f', 0], uFocusEffort: ['f', 0],
@@ -255,7 +266,8 @@ void main() {
     uAlbinism: ['f', 0], uCataract: ['f', 0], uDiabeticRetinopathy: ['f', 0],
     uRetinitisPigmentosa: ['f', 0], uCvdType: ['f', 0], uCvdSeverity: ['f', 0],
     uOsExtraMyopiaD: ['f', 0], uOsResidualCylD: ['f', 0], uIolHalo: ['f', 0], uDazzle: ['f', 0],
-    uPassthrough: ['f', 0],
+    uFastOptics: ['f', 0], uXrEye: ['f', 0], uProjCenter: ['v', 0.5, 0.5], uFovScale: ['f', 1],
+    uEyeSuppression: ['f', 0], uVrClipFade: ['f', 0], uPassthrough: ['f', 0],
   };
 
   async function loadShader() {
@@ -361,7 +373,9 @@ void main() {
       fboBlurV = gl.createFramebuffer();
 
       if (uniformLocs.tColorOD) gl.uniform1i(uniformLocs.tColorOD, 0);
+      if (uniformLocs.tAcuityOD) gl.uniform1i(uniformLocs.tAcuityOD, 0);
       if (uniformLocs.tBlurOD) gl.uniform1i(uniformLocs.tBlurOD, 2);
+      if (uniformLocs.tEyelid) gl.uniform1i(uniformLocs.tEyelid, 2);
       if (uniformLocs.tDepthOD) gl.uniform1i(uniformLocs.tDepthOD, 1);
       if (uniformLocs.tColorNonDom) gl.uniform1i(uniformLocs.tColorNonDom, 0);
       if (uniformLocs.tDepthNonDom) gl.uniform1i(uniformLocs.tDepthNonDom, 1);
@@ -462,6 +476,7 @@ void main() {
   function needsFreezeAnimation() {
     return !!(
       settings.oscillopsia ||
+      computePhotophobiaDrive(settings) > 0.005 ||
       settings.dr > 0.005 ||
       settings.rp > 0.005 ||
       settings.diplopia > 0.005 ||
@@ -492,11 +507,7 @@ void main() {
     setF('uFloaterScale', s.floaters * 2.0);
     setF('uCvdType', CVD_TYPES[s.cvdType] || 0);
     setF('uCvdSeverity', s.cvdSeverity);
-
-    const neutral = !s.acuityLoss && !s.astigmatismD && !s.glaucoma && !s.amd &&
-      !s.cataract && !s.dr && !s.rp && !s.albinism && !s.floaters &&
-      (!s.cvdSeverity || s.cvdType === 'none') && !s.diplopia && !s.oscillopsia;
-    setF('uPassthrough', neutral ? 1 : 0);
+    setF('uPassthrough', isNeutralSettings(s) ? 1 : 0);
 
     const d = s.diplopia || 0;
     const deg2rad = Math.PI / 180;
@@ -511,14 +522,22 @@ void main() {
     const t = (now - t0) / 1000;
     if (uniformLocs.uTime) gl.uniform1f(uniformLocs.uTime, t);
 
+    let mlnOffsetX = 0;
+    let mlnVel = 0;
     if (settings.oscillopsia) {
       const mln = sampleMlnWaveform(t);
-      if (uniformLocs.uMlnOffsetUV) gl.uniform2f(uniformLocs.uMlnOffsetUV, mln.offsetUV, 0);
-      if (uniformLocs.uMlnVelUV) gl.uniform1f(uniformLocs.uMlnVelUV, mln.velUV);
-    } else {
-      if (uniformLocs.uMlnOffsetUV) gl.uniform2f(uniformLocs.uMlnOffsetUV, 0, 0);
-      if (uniformLocs.uMlnVelUV) gl.uniform1f(uniformLocs.uMlnVelUV, 0);
+      mlnOffsetX += mln.offsetUV;
+      mlnVel += mln.velUV;
     }
+    const photoDrive = computePhotophobiaDrive(settings);
+    if (photoDrive > 0.005) {
+      const inf = sampleInfantileNystagmus(t, photoDrive);
+      mlnOffsetX += inf.offsetUV;
+      mlnVel += inf.velUV;
+    }
+    mlnVel = clamp(mlnVel, 0, 0.011);
+    if (uniformLocs.uMlnOffsetUV) gl.uniform2f(uniformLocs.uMlnOffsetUV, mlnOffsetX, 0);
+    if (uniformLocs.uMlnVelUV) gl.uniform1f(uniformLocs.uMlnVelUV, mlnVel);
 
     if (settings.floaters > 0.005 || settings.dr > 0.005) {
       stepVitreousLag(dt);
@@ -578,11 +597,91 @@ void main() {
     }
   }
 
+  function setFreezeCursor(active) {
+    if (active && !freezeCursorApplied) {
+      savedHtmlCursor = document.documentElement.style.cursor || '';
+      document.documentElement.style.cursor = 'progress';
+      freezeCursorApplied = true;
+    } else if (!active && freezeCursorApplied) {
+      document.documentElement.style.cursor = savedHtmlCursor;
+      freezeCursorApplied = false;
+      savedHtmlCursor = '';
+    }
+  }
+
+  function showFreezeBadge(label = 'Freezing…', state = 'freezing') {
+    clearTimeout(freezeBadgeTimer);
+    freezeBadgeTimer = 0;
+    if (!freezeBadgeHost) {
+      freezeBadgeHost = document.createElement('div');
+      freezeBadgeHost.id = 'vuarbit-freezing';
+      freezeBadgeHost.style.cssText =
+        'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);top:auto;right:auto;' +
+        'margin:0;padding:0;border:0;background:transparent;width:auto;height:auto;' +
+        'max-width:none;max-height:none;pointer-events:none;z-index:2147483647;';
+      const root = freezeBadgeHost.attachShadow({ mode: 'open' });
+      const st = document.createElement('style');
+      st.textContent =
+        ':host{all:initial;font:600 12px/1 system-ui,sans-serif;color:#e8e6e1;}' +
+        '.pill{display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;' +
+        'background:rgba(20,22,26,.9);border:1px solid #d9a441;box-shadow:0 8px 24px rgba(0,0,0,.45);' +
+        'transition:opacity .35s ease;}' +
+        '.pill.dim{opacity:.72;}' +
+        '.pill.hint{border-color:#525866;}' +
+        '.dot{width:8px;height:8px;border-radius:50%;background:#d9a441;flex-shrink:0;}' +
+        '.pill.freezing .dot{animation:vuarbit-pulse .9s ease-in-out infinite;}' +
+        '.pill.hint .dot{background:#9aa2ae;}' +
+        '@keyframes vuarbit-pulse{0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1.15)}}';
+      freezeBadgePill = document.createElement('div');
+      freezeBadgePill.className = 'pill';
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      freezeBadgeText = document.createElement('span');
+      freezeBadgePill.append(dot, freezeBadgeText);
+      root.append(st, freezeBadgePill);
+      document.documentElement.appendChild(freezeBadgeHost);
+    }
+    if (freezeBadgePill) freezeBadgePill.className = `pill ${state}`;
+    if (freezeBadgeText) freezeBadgeText.textContent = label;
+    freezeBadgeHost.style.display = 'block';
+    promoteTopLayer(freezeBadgeHost, true);
+    if (state === 'frozen') {
+      freezeBadgeTimer = setTimeout(() => {
+        if (freezeActive && freezeBadgePill) freezeBadgePill.className = 'pill frozen dim';
+      }, 2500);
+    } else if (state === 'hint') {
+      freezeBadgeTimer = setTimeout(() => {
+        if (!freezeActive && !capturing) hideFreezeBadge();
+      }, 2400);
+    }
+  }
+
+  function frozenBadgeLabel() {
+    const lbl = getActivePresetLabel(settings);
+    return lbl ? `${lbl} · Frozen · Click or Esc to exit` : 'Frozen · Click or Esc to exit';
+  }
+
+  function hideFreezeBadge() {
+    clearTimeout(freezeBadgeTimer);
+    freezeBadgeTimer = 0;
+    if (!freezeBadgeHost) return;
+    demoteTopLayer(freezeBadgeHost);
+    freezeBadgeHost.style.display = 'none';
+  }
+
   async function captureAndFreeze(done) {
+    if (isNeutralSettings(settings)) {
+      exitFreeze();
+      if (hudOpen && hudStatusEl) hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
+      else showFreezeBadge('Pick a preset or slider first (Alt+Shift+O)', 'hint');
+      if (done) done({ ok: false, error: 'neutral' });
+      return;
+    }
     const seq = ++captureSeq;
     const canvas = ensureOverlayCanvas();
 
-    // Hide overlays + HUD and wait two frames so compositor paints clean page/video.
+    // Phase 1: remove overlays, show Freezing… pill + progress cursor, and warm
+    // WebGL shader compilation before hiding HUD for the clean screenshot window.
     freezeActive = false;
     capturing = true;
     cancelAnimationFrame(rafId);
@@ -590,28 +689,45 @@ void main() {
     demoteTopLayer(canvas);
     canvas.style.display = 'none';
     removeRealtime();
-    if (hudOpen && hudHost) {
-      demoteTopLayer(hudHost);
-      hudHost.style.display = 'none';
-    }
+    setFreezeCursor(true);
+    showFreezeBadge('Freezing…', 'freezing');
+    if (hudOpen && hudStatusEl) hudStatusEl.textContent = 'Freezing…';
 
     try {
-      await Promise.all([initGL(canvas), waitTwoFrames()]);
+      await initGL(canvas);
     } catch (err) {
-      if (seq === captureSeq) capturing = false;
-      restoreHudIfOpen();
+      if (seq === captureSeq) {
+        capturing = false;
+        hideFreezeBadge();
+        setFreezeCursor(false);
+      }
+      if (seq === captureSeq || !capturing) restoreHudIfOpen();
       if (done) done({ ok: false, error: err && err.message ? err.message : String(err) });
       return;
     }
     if (seq !== captureSeq) {
-      restoreHudIfOpen();
+      if (!capturing) restoreHudIfOpen();
+      if (done) done({ ok: false, error: 'cancelled' });
+      return;
+    }
+
+    // Phase 2: hide pill + HUD for two compositor frames so captureVisibleTab
+    // grabs the clean page/video without baking our UI into the frozen texture.
+    hideFreezeBadge();
+    if (hudOpen && hudHost) {
+      demoteTopLayer(hudHost);
+      hudHost.style.display = 'none';
+    }
+    await waitTwoFrames();
+    if (seq !== captureSeq) {
+      if (!capturing) restoreHudIfOpen();
       if (done) done({ ok: false, error: 'cancelled' });
       return;
     }
 
     chrome.runtime.sendMessage({ type: 'vuarbit-capture' }, (resp) => {
       if (seq !== captureSeq) {
-        restoreHudIfOpen();
+        if (!capturing) restoreHudIfOpen();
         if (done) done({ ok: false, error: 'cancelled' });
         return;
       }
@@ -625,15 +741,23 @@ void main() {
         if (done) done({ ok: false, error: err });
         return;
       }
+      // Phase 3: restore pill during PNG decode & GPU blur pass.
+      showFreezeBadge('Freezing…', 'freezing');
       const img = new Image();
       img.onload = () => {
         if (seq !== captureSeq) {
-          restoreHudIfOpen();
+          if (!capturing) {
+            hideFreezeBadge();
+            setFreezeCursor(false);
+            restoreHudIfOpen();
+          }
           if (done) done({ ok: false, error: 'cancelled' });
           return;
         }
         capturing = false;
+        setFreezeCursor(false);
         if (!gl || !texColor) {
+          hideFreezeBadge();
           restoreHudIfOpen();
           if (done) done({ ok: false, error: 'gl-not-ready' });
           return;
@@ -647,16 +771,22 @@ void main() {
         applyShaderSettings();
         canvas.style.display = 'block';
         promoteTopLayer(canvas, true);
-        restoreHudIfOpen();
         freezeActive = true;
+        showFreezeBadge(frozenBadgeLabel(), 'frozen');
+        restoreHudIfOpen();
+        if (hudOpen && hudStatusEl) hudStatusEl.textContent = 'Frozen. Click or Esc to exit.';
         lastAppliedKey = JSON.stringify(settings);
         t0 = performance.now();
         syncRenderLoop();
         if (done) done({ ok: true });
       };
       img.onerror = () => {
-        if (seq === captureSeq) capturing = false;
-        restoreHudIfOpen();
+        if (seq === captureSeq) {
+          capturing = false;
+          hideFreezeBadge();
+          setFreezeCursor(false);
+        }
+        if (seq === captureSeq || !capturing) restoreHudIfOpen();
         if (done) done({ ok: false, error: 'image-decode-failed' });
       };
       img.src = resp.dataUrl;
@@ -670,6 +800,8 @@ void main() {
     lastAppliedKey = '';
     cancelAnimationFrame(rafId);
     rafId = 0;
+    hideFreezeBadge();
+    setFreezeCursor(false);
     const c = document.getElementById('vuarbit-overlay');
     if (c) {
       demoteTopLayer(c);
@@ -677,7 +809,7 @@ void main() {
     }
   }
 
-  // ---------------------------------------------------------------- realtime mode (backdrop-filter + SVG + MLN)
+  // ---------------------------------------------------------------- realtime mode (backdrop-filter + SVG)
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -690,7 +822,7 @@ void main() {
     const svg = document.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 1000 1000');
     svg.setAttribute('preserveAspectRatio', 'none');
-    svg.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;overflow:visible;';
+    svg.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;overflow:hidden;';
 
     if (dr > 0.005) {
       const g = document.createElementNS(SVG_NS, 'g');
@@ -769,7 +901,7 @@ void main() {
     return !!(
       isActiveHere() &&
       settings.mode === 'realtime' &&
-      (settings.oscillopsia || settings.floaters > 0.005 || settings.dr > 0.005)
+      (settings.floaters > 0.005 || settings.dr > 0.005)
     );
   }
 
@@ -781,14 +913,6 @@ void main() {
     const dt = rtLastTs ? (now - rtLastTs) / 1000 : 0.016;
     rtLastTs = now;
     const t = (now - rtT0) / 1000;
-
-    if (settings.oscillopsia && mlnTransformTarget) {
-      const { offsetUV } = sampleMlnWaveform(t);
-      const dxPx = (-offsetUV * window.innerWidth).toFixed(2);
-      mlnTransformTarget.style.transform = savedMlnTransform
-        ? `${savedMlnTransform} translate3d(${dxPx}px, 0, 0)`
-        : `translate3d(${dxPx}px, 0, 0)`;
-    }
 
     if (rtFloaterGroup || rtDrWispGroup) {
       stepVitreousLag(dt);
@@ -819,19 +943,6 @@ void main() {
       rtCvdSvg.remove();
       rtCvdSvg = null;
       rtCvdMatrix = null;
-    }
-  }
-
-  function restoreMlnTransform() {
-    if (mlnTransformTarget) {
-      mlnTransformTarget.style.transform = savedMlnTransform;
-      mlnTransformTarget = null;
-      savedMlnTransform = '';
-    }
-    if (mlnClipApplied) {
-      document.documentElement.style.overflowX = savedHtmlOverflowX;
-      mlnClipApplied = false;
-      savedHtmlOverflowX = '';
     }
   }
 
@@ -889,27 +1000,6 @@ void main() {
       restoreCvdFilter();
     }
 
-    // 2. Sawtooth MLN oscillopsia transform target (only touch DOM when state/target changes).
-    if (s.oscillopsia) {
-      if (mlnTransformTarget !== target) {
-        restoreMlnTransform();
-        mlnTransformTarget = target;
-        savedMlnTransform = target.style.transform;
-      }
-      const inFs = !!getFullscreenElement();
-      if (!inFs && !mlnClipApplied) {
-        savedHtmlOverflowX = document.documentElement.style.overflowX;
-        document.documentElement.style.overflowX = 'clip';
-        mlnClipApplied = true;
-      } else if (inFs && mlnClipApplied) {
-        document.documentElement.style.overflowX = savedHtmlOverflowX;
-        mlnClipApplied = false;
-        savedHtmlOverflowX = '';
-      }
-    } else {
-      restoreMlnTransform();
-    }
-
     // Build inner layers into a fragment, then swap children of persistent rtHost
     // in place — avoids hidePopover/showPopover churn that kills slider drag focus.
     const layers = [];
@@ -920,7 +1010,7 @@ void main() {
       return el;
     };
 
-    // 3. Full-viewport optical layers via backdrop-filter (acuity/defocus, astigmatism,
+    // 2. Full-viewport optical layers via backdrop-filter (acuity/defocus, astigmatism,
     //    cataract, albinism — never touches page position:fixed).
     const minDim = Math.min(window.innerWidth || 1000, window.innerHeight || 1000);
     const acuityPx = computeAcuityBlurUV(s.acuityLoss) * minDim * 0.58;
@@ -934,26 +1024,32 @@ void main() {
     // Desaturate Top-Layer optical veils under Achromatopsia (body CVD filter runs underneath).
     // Rod-only achromatopsia also drives daylight photophobia (0.35) decoupled from Ocular Albinism.
     const mono = s.cvdType === 'achromatopsia' ? clamp(s.cvdSeverity, 0, 1) : 0;
-    const photoDrive = Math.max(s.albinism, mono * 0.35);
+    const photoDrive = computePhotophobiaDrive(s);
     const monoRgb = (r, g, b) => {
       const l = Math.round(0.2126 * r + 0.7152 * g + 0.0722 * b);
       return `${Math.round(r + (l - r) * mono)},${Math.round(g + (l - g) * mono)},${Math.round(b + (l - b) * mono)}`;
     };
 
     const bfParts = [];
+    let contrastMult = 1;
+    let brightMult = 1;
     if (totalBlur > 0.05) bfParts.push(`blur(${totalBlur.toFixed(2)}px)`);
     if (s.acuityLoss > 0.35) {
       const lowAcuityDrop = clamp((s.acuityLoss - 0.35) / 0.65, 0, 1) * 0.22;
-      bfParts.push(`contrast(${(1 - lowAcuityDrop).toFixed(3)})`);
+      contrastMult *= (1 - lowAcuityDrop);
     }
     if (s.cataract > 0) {
-      bfParts.push(`contrast(${(1 - 0.38 * s.cataract).toFixed(3)})`);
-      bfParts.push(`brightness(${(1 + 0.14 * s.cataract).toFixed(3)})`);
-      if (mono < 0.995) bfParts.push(`sepia(${(0.42 * s.cataract * (1 - mono)).toFixed(3)})`);
+      contrastMult *= (1 - 0.38 * s.cataract);
+      brightMult *= (1 + 0.14 * s.cataract);
     }
     if (photoDrive > 0) {
-      bfParts.push(`brightness(${(1 + 0.35 * photoDrive).toFixed(3)})`);
-      bfParts.push(`contrast(${(1 - 0.35 * photoDrive).toFixed(3)})`);
+      brightMult *= (1 + 0.35 * photoDrive);
+      contrastMult *= (1 - 0.35 * photoDrive);
+    }
+    if (brightMult > 1.001) bfParts.push(`brightness(${brightMult.toFixed(3)})`);
+    if (contrastMult < 0.999) bfParts.push(`contrast(${contrastMult.toFixed(3)})`);
+    if (s.cataract > 0 && mono < 0.995) {
+      bfParts.push(`sepia(${(0.42 * s.cataract * (1 - mono)).toFixed(3)})`);
     }
     const veilBg = [];
     if (s.cataract > 0) {
@@ -968,12 +1064,14 @@ void main() {
         `radial-gradient(circle at 50% 50%, rgba(${albIn},${(0.12 * photoDrive).toFixed(3)}) 18%, rgba(${albOut},${(0.34 * photoDrive).toFixed(3)}) 92%)`,
       );
     }
-    if (bfParts.length || veilBg.length) {
+    // Keep backdrop-filter and gradient veils on separate layers for reliable
+    // Chromium Top-Layer compositing.
+    if (bfParts.length) {
       const bf = bfParts.join(' ');
-      addLayer(
-        (bf ? `backdrop-filter:${bf};-webkit-backdrop-filter:${bf};` : '') +
-        (veilBg.length ? `background:${veilBg.join(',')};` : ''),
-      );
+      addLayer(`backdrop-filter:${bf};-webkit-backdrop-filter:${bf};`);
+    }
+    if (veilBg.length) {
+      addLayer(`background:${veilBg.join(',')};`);
     }
 
     // 4. Glaucoma (Crabb 2013): cortical filling-in blur + Bjerrum arcuate; dark > 65%.
@@ -1118,7 +1216,7 @@ void main() {
       rtHost.style.cssText =
         'position:fixed;inset:0;left:0;top:0;width:100vw;height:100vh;' +
         'max-width:none;max-height:none;margin:0;padding:0;border:0;' +
-        'background:transparent;pointer-events:none;z-index:2147483645;overflow:hidden;';
+        'background:transparent;pointer-events:none;z-index:2147483645;';
       document.documentElement.appendChild(rtHost);
     }
     if (typeof rtHost.replaceChildren === 'function') {
@@ -1157,7 +1255,6 @@ void main() {
       rtHost = null;
     }
     restoreCvdFilter();
-    restoreMlnTransform();
   }
 
   // ---------------------------------------------------------------- Floating Top-Layer HUD (fullscreen-safe)
@@ -1243,6 +1340,7 @@ void main() {
     rstBtn.className = 'rst';
     rstBtn.textContent = 'Reset';
     rstBtn.addEventListener('click', () => {
+      exitFreeze();
       settings = sanitizeSettings({
         ...DEFAULT_SETTINGS,
         enabled: settings.enabled,
@@ -1293,7 +1391,7 @@ void main() {
       if (!host) return;
       settings = toggleHostPaused(settings, host);
       syncHud();
-      persistAndApply(false, true);
+      persistAndApply(!freezeActive && canFreezeNow(settings, host), true);
     });
     siteBar.append(siteSpan, pauseBtn);
     card.appendChild(siteBar);
@@ -1330,29 +1428,12 @@ void main() {
     const presetSel = document.createElement('select');
     presetSel.dataset.key = 'preset';
     presetSel.style.maxWidth = '175px';
-    const addPresetOpt = (val, text, disabled = false) => {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = text;
-      if (disabled) {
-        opt.disabled = true;
-        opt.hidden = true;
-      }
-      presetSel.appendChild(opt);
-    };
-    addPresetOpt('none', 'None (clear)');
-    for (const p of PRESETS) addPresetOpt(p.id, p.label);
-    addPresetOpt('custom', 'Custom', true);
     presetSel.addEventListener('change', () => {
       const val = presetSel.value;
-      if (val === 'custom') return;
-      let next = val === 'none'
-        ? sanitizeSettings({ ...DEFAULT_SETTINGS, enabled: settings.enabled, mode: settings.mode, pausedHosts: settings.pausedHosts })
-        : applyPreset(settings, val);
+      if (val === 'custom' || val === 'none') return;
+      let next = applyPreset(settings, val);
       let shouldCapture = false;
-      if (val === 'none' && freezeActive) {
-        exitFreeze();
-      } else if (val !== 'none' && next.mode === 'freeze') {
+      if (next.mode === 'freeze') {
         next = sanitizeSettings({ ...next, enabled: true });
         const host = getPageHost();
         if (isHostPaused(next, host)) next = toggleHostPaused(next, host);
@@ -1369,6 +1450,7 @@ void main() {
     const makeToggle = (id, labelText) => {
       const l = document.createElement('label');
       l.className = 'row';
+      l.dataset.row = id;
       const sp = document.createElement('span');
       sp.textContent = labelText;
       const cb = document.createElement('input');
@@ -1404,7 +1486,6 @@ void main() {
     }
     card.appendChild(makeSlider('astigmatismD', 'Astigmatism (D)', 0, 4, 0.25));
     card.appendChild(makeSlider('astigmatismAxis', 'Astig. axis', 0, 180, 5));
-    card.appendChild(makeToggle('oscillopsia', 'Oscillopsia (MLN)'));
 
     // CVD type & severity grouped directly together
     const cvdSec = document.createElement('div');
@@ -1433,10 +1514,15 @@ void main() {
     const freezeSec = document.createElement('div');
     freezeSec.className = 'sec';
     freezeSec.appendChild(makeSlider('diplopia', 'Diplopia (freeze)', 0, 100, 1));
+    freezeSec.appendChild(makeToggle('oscillopsia', 'Oscillopsia (freeze)'));
     const capBtn = document.createElement('button');
     capBtn.className = 'btn';
     capBtn.textContent = 'Capture / Freeze now (Alt+Shift+F)';
     capBtn.addEventListener('click', () => {
+      if (isNeutralSettings(settings)) {
+        if (hudStatusEl) hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
+        return;
+      }
       let next = sanitizeSettings({ ...settings, enabled: true, mode: 'freeze' });
       const host = getPageHost();
       if (isHostPaused(next, host)) next = toggleHostPaused(next, host);
@@ -1479,7 +1565,13 @@ void main() {
     if (pauseBtn) pauseBtn.textContent = paused ? 'Resume' : 'Pause site';
 
     const presetSel = byKey('preset');
-    if (presetSel) presetSel.value = detectPresetId(s);
+    if (presetSel) {
+      if (hudPresetMode !== s.mode) {
+        hudPresetMode = s.mode;
+        populatePresetSelect(presetSel, s.mode);
+      }
+      presetSel.value = resolvePresetValue(s, s.mode);
+    }
 
     byKey('oscillopsia').checked = s.oscillopsia;
     byKey('cvdType').value = s.cvdType;
@@ -1505,9 +1597,13 @@ void main() {
     if (axisRow) axisRow.style.display = s.astigmatismD > 0 && s.mode === 'freeze' ? '' : 'none';
     const dipRow = hudRoot.querySelector('[data-row="diplopia"]');
     if (dipRow) dipRow.style.display = s.mode === 'freeze' ? '' : 'none';
+    const oscRow = hudRoot.querySelector('[data-row="oscillopsia"]');
+    if (oscRow) oscRow.style.display = s.mode === 'freeze' ? '' : 'none';
     if (hudStatusEl && !capturing && !freezeActive) {
       if (paused) hudStatusEl.textContent = `Paused on ${host}. Click Resume to re-enable here.`;
-      else hudStatusEl.textContent = s.enabled ? '' : 'Overlay is OFF — toggle ON above or Alt+Shift+V.';
+      else if (!s.enabled) hudStatusEl.textContent = 'Overlay is OFF — toggle ON above or Alt+Shift+V.';
+      else if (s.mode === 'freeze' && isNeutralSettings(s)) hudStatusEl.textContent = 'Pick a preset or adjust a slider to freeze.';
+      else hudStatusEl.textContent = '';
     }
   }
 
@@ -1541,7 +1637,9 @@ void main() {
 
     settings = sanitizeSettings(next);
     syncHud();
-    persistAndApply(false, immediate);
+    const doCapture = (changedKey === 'enabled' || changedKey === 'mode') &&
+      !freezeActive && canFreezeNow(settings, getPageHost());
+    persistAndApply(doCapture, immediate);
   }
 
   function openHud() {
@@ -1573,9 +1671,13 @@ void main() {
       hudSaveTimer = setTimeout(() => chrome.storage.local.set({ vuarbit: settings }), 120);
     }
     if (doCapture) {
-      if (hudStatusEl) hudStatusEl.textContent = 'Capturing…';
+      if (hudStatusEl) hudStatusEl.textContent = 'Freezing…';
       captureAndFreeze((res) => {
         if (!hudStatusEl || (res && res.error === 'cancelled')) return;
+        if (res && res.error === 'neutral') {
+          hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
+          return;
+        }
         hudStatusEl.textContent = res && res.ok
           ? 'Frozen. Click or Esc to exit.'
           : 'Capture failed: ' + ((res && res.error) || 'unknown');
@@ -1597,6 +1699,7 @@ void main() {
     if (active && settings.mode === 'freeze' && freezeActive) {
       applyShaderSettings();
       syncRenderLoop();
+      if (freezeBadgeText) freezeBadgeText.textContent = frozenBadgeLabel();
       return;
     }
     exitFreeze();
@@ -1626,6 +1729,9 @@ void main() {
           exitFreeze();
           settings = sanitizeSettings({ ...settings, enabled: false });
           persistAndApply(false, true);
+        } else if (isNeutralSettings(settings)) {
+          if (hudOpen && hudStatusEl) hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
+          else showFreezeBadge('Pick a preset or slider first (Alt+Shift+O)', 'hint');
         } else {
           settings = sanitizeSettings({ ...settings, enabled: true });
           persistAndApply(true, true);
@@ -1641,6 +1747,9 @@ void main() {
         exitFreeze();
         settings = sanitizeSettings({ ...settings, enabled: false });
         persistAndApply(false, true);
+      } else if (isNeutralSettings(settings)) {
+        if (hudOpen && hudStatusEl) hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
+        else showFreezeBadge('Pick a preset or slider first (Alt+Shift+O)', 'hint');
       } else {
         let next = sanitizeSettings({ ...settings, enabled: true, mode: 'freeze' });
         const host = getPageHost();
@@ -1660,6 +1769,9 @@ void main() {
         resizeCanvas(c);
         promoteTopLayer(c, true);
         drawFrame();
+      }
+      if (freezeBadgeHost && freezeBadgeHost.style.display !== 'none') {
+        promoteTopLayer(freezeBadgeHost, true);
       }
     }
     if (hudOpen && hudHost) promoteTopLayer(hudHost, true);

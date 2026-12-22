@@ -94,7 +94,6 @@
   <label class="row"><span class="name">Retinitis pigmentosa</span><input type="range" id="rp" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Ocular albinism</span><input type="range" id="albinism" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Floaters</span><input type="range" id="floaters" min="0" max="100" step="1"><output></output></label>
-  <label class="row"><span class="name">Oscillopsia (MLN)</span><input type="checkbox" id="oscillopsia"></label>
 </fieldset>
 
 <fieldset>
@@ -113,13 +112,14 @@
 <fieldset id="freezeOnly">
   <legend>Freeze mode (best fidelity)</legend>
   <label class="row"><span class="name">Diplopia</span><input type="range" id="diplopia" min="0" max="100" step="1"><output></output></label>
+  <label class="row"><span class="name">Oscillopsia (MLN)</span><input type="checkbox" id="oscillopsia"></label>
   <button id="capture">Capture page now</button>
-  <p class="hint">Runs the full Vuarbit GLSL shader on a captured frame. Click or press Esc to exit.</p>
+  <p class="hint">Runs the full Vuarbit GLSL shader on a captured frame (includes diplopia &amp; nystagmus). Click or press Esc to exit.</p>
 </fieldset>
 
 <fieldset id="realtimeOnly">
   <legend>Realtime mode (live approximation)</legend>
-  <p class="hint">Interactive &amp; video-ready, but less faithful than Freeze (no diplopia, AMD warp, or directional astigmatism streaks).</p>
+  <p class="hint">Interactive &amp; video-ready, but less faithful than Freeze (no diplopia, nystagmus/oscillopsia, AMD warp, or directional astigmatism streaks).</p>
 </fieldset>
 
 <p class="hint">Hotkeys (fullscreen-safe): <kbd>Alt+Shift+V</kbd> toggle · <kbd>Alt+Shift+F</kbd> freeze · <kbd>Alt+Shift+O</kbd> floating HUD</p>

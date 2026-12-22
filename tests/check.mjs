@@ -13,13 +13,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 let passed = 0;
-function test(name, fn) {
-  fn();
+async function test(name, fn) {
+  await fn();
   passed++;
   console.log(`PASS: ${name}`);
 }
 
-test('manifest.json valid, minimal permissions, hotkeys, referenced files exist', () => {
+await test('manifest.json valid, minimal permissions, hotkeys, referenced files exist', () => {
   const m = JSON.parse(read('manifest.json'));
   assert.equal(m.manifest_version, 3);
   assert.ok(m.description.length <= 132, `manifest description too long (${m.description.length} > 132)`);
@@ -50,13 +50,13 @@ test('manifest.json valid, minimal permissions, hotkeys, referenced files exist'
   }
 });
 
-test('all JS files parse cleanly', () => {
+await test('all JS files parse cleanly', () => {
   for (const f of ['shared.js', 'background.js', 'content.js', 'popup.js']) {
     new vm.Script(read(f), { filename: f });
   }
 });
 
-test('UNIFORM_TABLE in content.js matches all 63 uniforms in vision.frag.glsl', () => {
+await test('UNIFORM_TABLE in content.js matches all 72 uniforms in vision.frag.glsl', () => {
   const frag = read('vision.frag.glsl');
   const shaderUniforms = new Map();
   for (const [, type, name] of frag.matchAll(/^uniform\s+(\w+)\s+(\w+)\s*;/gm)) {
@@ -81,10 +81,10 @@ test('UNIFORM_TABLE in content.js matches all 63 uniforms in vision.frag.glsl', 
       (st === 'vec2' && jt === "['v'");
     assert.ok(ok, `uniform type mismatch for ${name}: shader=${st} js=${jt}`);
   }
-  assert.equal(shaderUniforms.size, 63);
+  assert.equal(shaderUniforms.size, 72);
 });
 
-test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, Machado CVD', () => {
+await test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, Machado CVD', () => {
   const ctx = vm.createContext({ URL });
   vm.runInContext(read('shared.js'), ctx);
   const sh = ctx.__vuarbitShared;
@@ -106,6 +106,18 @@ test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, M
   assert.ok(earlySlow.velUV > lateSlow.velUV, 'slow phase must decelerate');
   assert.ok(fast.velUV > lateSlow.velUV * 2, `expected fast saccade > 2x late slow drift (${fast.velUV} vs ${lateSlow.velUV})`);
   assert.ok(fast.velUV <= 0.011);
+
+  // Photophobia & 3.8 Hz infantile nystagmus drive (albinism + rod-only achromatopsia)
+  assert.equal(sh.computePhotophobiaDrive({ albinism: 0, cvdType: 'deutan', cvdSeverity: 1 }), 0);
+  assert.ok(Math.abs(sh.computePhotophobiaDrive({ cvdType: 'achromatopsia', cvdSeverity: 1 }) - 0.35) < 1e-6);
+  assert.ok(Math.abs(sh.computePhotophobiaDrive({ albinism: 0.65, cvdType: 'achromatopsia', cvdSeverity: 1 }) - 0.65) < 1e-6);
+  const infZero = sh.sampleInfantileNystagmus(0.05, 0);
+  assert.equal(infZero.offsetUV, 0);
+  assert.equal(infZero.velUV, 0);
+  const infAchrom = sh.sampleInfantileNystagmus(0.065, 0.35);
+  const infAlb = sh.sampleInfantileNystagmus(0.065, 0.65);
+  assert.ok(Math.abs(infAchrom.offsetUV) > 0.002 && Math.abs(infAlb.offsetUV) > Math.abs(infAchrom.offsetUV));
+  assert.ok(infAlb.velUV <= 0.011);
 
   // Sanitization + legacy blurPx migration
   const migrated = sh.sanitizeSettings({ blurPx: 3.25, mode: 'bogus', cvdType: 'bad', astigmatismD: 99 });
@@ -132,27 +144,43 @@ test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSettings, M
   for (const p of sh.PRESETS) {
     const applied = sh.applyPreset({ enabled: true, mode: 'realtime', pausedHosts: ['example.com'] }, p.id);
     assert.equal(applied.enabled, true);
-    assert.equal(applied.mode, p.preferMode || 'realtime');
+    assert.equal(applied.mode, p.freezeOnly ? 'freeze' : 'realtime');
     assert.deepEqual([...applied.pausedHosts], ['example.com']);
     assert.equal(sh.detectPresetId(applied), p.id, `detectPresetId failed for ${p.id}`);
   }
+  assert.equal(sh.isNeutralSettings(sh.DEFAULT_SETTINGS), true);
+  assert.equal(sh.isNeutralSettings({ cvdType: 'none', cvdSeverity: 0.8 }), true);
+  assert.equal(sh.isNeutralSettings({ glaucoma: 0.2 }), false);
+  assert.equal(sh.PRESETS.find((p) => p.id === 'glaucoma').label, 'Glaucoma');
+  assert.equal(sh.PRESETS.find((p) => p.id === 'cataract').label, 'Cataract');
+  assert.equal(sh.getActivePresetLabel(sh.DEFAULT_SETTINGS), '');
+  assert.equal(sh.getActivePresetLabel({ amd: 0.65 }), 'Macular AMD (wet)');
+  assert.equal(sh.getActivePresetLabel({ glaucoma: 0.33, amd: 0.22 }), 'Custom');
   assert.equal(sh.applyPreset(sh.DEFAULT_SETTINGS, 'amd').acuityLoss, 0, 'AMD preset must spare peripheral acuity');
   assert.equal(sh.applyPreset(sh.DEFAULT_SETTINGS, 'achromatopsia').albinism, 0, 'Achromatopsia preset must decouple from Ocular Albinism');
+  assert.equal(sh.applyPreset(sh.DEFAULT_SETTINGS, 'albinism').oscillopsia, false, 'Ocular Albinism uses 3.8 Hz infantile nystagmus, not MLN checkbox');
+  const dipPreset = sh.PRESETS.find((p) => p.id === 'diplopia_mln');
+  assert.ok(dipPreset && dipPreset.freezeOnly && dipPreset.label === 'Diplopia & Nystagmus');
   assert.equal(sh.detectPresetId({ glaucoma: 0.33, amd: 0.22 }), 'custom');
   assert.equal(sh.extractHost('https://WWW.YouTube.com/watch?v=1'), 'www.youtube.com');
   assert.equal(sh.extractHost('file:///tmp/a.html'), 'file://');
   assert.equal(sh.extractHost('chrome://extensions'), '');
   const paused = sh.toggleHostPaused(sh.DEFAULT_SETTINGS, 'www.youtube.com');
   assert.equal(sh.isHostPaused(paused, 'www.youtube.com'), true);
+  assert.equal(sh.canFreezeNow({ ...paused, enabled: true, mode: 'freeze', glaucoma: 0.5 }, 'www.youtube.com'), false);
   const resumed = sh.toggleHostPaused(paused, 'www.youtube.com');
   assert.equal(sh.isHostPaused(resumed, 'www.youtube.com'), false);
+  assert.equal(sh.canFreezeNow({ ...resumed, enabled: true, mode: 'freeze', glaucoma: 0.5 }, 'www.youtube.com'), true);
+  assert.equal(sh.canFreezeNow({ ...resumed, enabled: true, mode: 'freeze' }, 'www.youtube.com'), false);
 });
 
 function createMockDomEnv(storedSettings = null) {
   const topLayer = [];
+  let docObj = null;
   function makeNode(tag) {
     const node = {
       tagName: tag.toUpperCase(),
+      get ownerDocument() { return docObj; },
       id: '',
       className: '',
       type: '',
@@ -164,7 +192,7 @@ function createMockDomEnv(storedSettings = null) {
       dataset: {},
       children: [],
       attrs: {},
-      style: { filter: '', transform: '', overflowX: '', cssText: '', display: '' },
+      style: { filter: '', transform: '', overflowX: '', cursor: '', cssText: '', display: '' },
       parentNode: null,
       popoverOpen: false,
       hidePopoverCount: 0,
@@ -231,6 +259,8 @@ function createMockDomEnv(storedSettings = null) {
           if (dmc) return n.dataset && n.dataset.modeCard === dmc[1];
           const rad = sel.match(/^input\[name="([^"]+)"\]\[value="([^"]+)"\]$/);
           if (rad) return n.tagName === 'INPUT' && n.name === rad[1] && n.value === rad[2];
+          const radChecked = sel.match(/^input\[name="([^"]+)"\]:checked$/);
+          if (radChecked) return n.tagName === 'INPUT' && n.name === radChecked[1] && n.checked;
           return false;
         };
         const walk = (n) => {
@@ -285,7 +315,7 @@ function createMockDomEnv(storedSettings = null) {
     addEventListener() {},
   };
 
-  const docObj = {
+  docObj = {
     documentElement: html,
     body,
     fullscreenElement: null,
@@ -336,7 +366,7 @@ function createMockDomEnv(storedSettings = null) {
   return { sandbox, html, body, ytPlayer, docObj, docListeners, topLayer, msgListeners, getStored: () => stored };
 }
 
-test('shared.js + content.js survive double injection and leave host styles untouched when disabled', () => {
+await test('shared.js + content.js survive double injection and leave host styles untouched when disabled', () => {
   const { sandbox, html, body, msgListeners } = createMockDomEnv({ enabled: false });
   const sharedSrc = read('shared.js');
   const contentSrc = read('content.js');
@@ -352,7 +382,7 @@ test('shared.js + content.js survive double injection and leave host styles unto
   assert.equal(body.style.transform, 'translateY(0px)');
 });
 
-test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and restore cleanly', () => {
+await test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and restore cleanly', () => {
   const { sandbox, html, body, ytPlayer, docObj, docListeners, topLayer, msgListeners, getStored } =
     createMockDomEnv({ enabled: false });
   const ctx = vm.createContext(sandbox);
@@ -387,14 +417,20 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   );
   assert.equal(resp && resp.ok, true);
   assert.equal(html.style.filter, 'invert(1)');
-  assert.equal(html.style.overflowX, 'clip', 'MLN in realtime should clip horizontal overflow without breaking sticky');
+  assert.equal(html.style.overflowX, 'auto', 'realtime must never mutate <html> overflowX (breaks Chromium backdrop-filter)');
+  assert.equal(body.style.transform, 'translateY(0px)', 'realtime must never mutate <body> transform (oscillopsia is Freeze-only)');
   assert.equal(body.style.filter, 'contrast(1.05) url(#vuarbit-cvd)');
 
   const rtHost = html.children.find((n) => n.id === 'vuarbit-realtime');
   assert.ok(rtHost && rtHost.popoverOpen, '#vuarbit-realtime must be promoted to Top Layer');
+  assert.ok(!rtHost.style.cssText.includes('overflow:hidden'), '#vuarbit-realtime must avoid overflow:hidden clip around backdrop-filter');
   const rtOpticalCss = rtHost.children[0] ? rtHost.children[0].style.cssText : '';
+  const rtVeilCss = rtHost.children[1] ? rtHost.children[1].style.cssText : '';
+  assert.ok(!rtOpticalCss.includes('background:'), 'backdrop-filter and gradient veil must sit on separate layers');
+  const bfMatch = rtOpticalCss.match(/backdrop-filter:([^;]+)/);
+  assert.ok(bfMatch && (bfMatch[1].match(/contrast\(/g) || []).length === 1, 'optical backdrop-filter should emit a single combined contrast()');
   assert.ok(!rtOpticalCss.includes('sepia('), 'achromatopsia must suppress cataract sepia in realtime');
-  assert.ok(!rtOpticalCss.includes('255,212,202'), 'achromatopsia must desaturate pink albinism veil in realtime');
+  assert.ok(!rtVeilCss.includes('255,212,202'), 'achromatopsia must desaturate pink albinism veil in realtime');
   assert.ok(rtOpticalCss.includes('contrast('), 'high acuityLoss must apply contrast sensitivity drop in realtime');
 
   // Open floating HUD via hotkey command -> must stack ABOVE #vuarbit-realtime in Top Layer
@@ -406,7 +442,16 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   assert.equal(hudAxisRow.style.display, 'none', 'astigmatismAxis must stay hidden in realtime mode');
   const hudDipRow = hud.shadowRoot.querySelector('[data-row="diplopia"]');
   assert.equal(hudDipRow.style.display, 'none', 'diplopia slider must stay hidden in realtime mode');
-  const customOpt = hud.shadowRoot.querySelector('[data-key="preset"]').children.find((o) => o.value === 'custom');
+  const hudOscRow = hud.shadowRoot.querySelector('[data-row="oscillopsia"]');
+  assert.equal(hudOscRow.style.display, 'none', 'oscillopsia toggle must stay hidden in realtime mode');
+  const hudPresetOptsRt = hud.shadowRoot.querySelector('[data-key="preset"]').children;
+  assert.ok(!hudPresetOptsRt.some((o) => o.value === 'diplopia_mln'), 'diplopia_mln must not be a top-level enabled option in realtime mode');
+  const freezeGrp = hudPresetOptsRt.find((o) => o.tagName === 'OPTGROUP' && o.label === 'Freeze mode only');
+  const dipOptRt = freezeGrp && freezeGrp.children.find((o) => o.value === 'diplopia_mln');
+  assert.ok(dipOptRt && dipOptRt.disabled, 'diplopia_mln must appear disabled under Freeze mode only optgroup in realtime');
+  const noneOpt = hudPresetOptsRt.find((o) => o.value === 'none');
+  assert.ok(noneOpt && noneOpt.disabled && noneOpt.hidden, 'Select a preset… placeholder must be disabled and hidden');
+  const customOpt = hudPresetOptsRt.find((o) => o.value === 'custom');
   assert.ok(customOpt && customOpt.disabled && customOpt.hidden, 'Custom preset option must be disabled and hidden');
 
   // Dragging sliders in HUD while Realtime is active must NEVER hide/re-show HUD popover
@@ -466,13 +511,15 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   assert.ok(lvBlurMatch && parseFloat(lvBlurMatch[1]) >= 5.0, `low_vision realtime blur too mild: ${lvCss}`);
   assert.ok(lvCss.includes('contrast('), 'low_vision realtime must include contrast sensitivity drop');
 
-  // Ocular Albinism takes max(acuityPx, albinismPx) instead of summing them
+  // Ocular Albinism takes max(acuityPx, albinismPx), separates veil from backdrop-filter, and leaves body.transform untouched
   presetEl.value = 'albinism';
   presetEl.dispatch('change');
   const albHost = html.children.find((n) => n.id === 'vuarbit-realtime');
   const albCss = albHost && albHost.children[0] ? albHost.children[0].style.cssText : '';
   const albBlurMatch = albCss.match(/blur\(([0-9.]+)px\)/);
   assert.ok(albBlurMatch && parseFloat(albBlurMatch[1]) < 3.0, `albinism realtime double-counted blur: ${albCss}`);
+  assert.equal(body.style.transform, 'translateY(0px)', 'albinism realtime must not transform body');
+  assert.equal(html.style.overflowX, 'auto', 'albinism realtime must not clip html');
   // Re-enable full suite before testing fullscreen below
   msgListeners[0](
     {
@@ -514,10 +561,21 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   assert.equal(ytPlayer.style.transform, 'scale(1)');
   assert.equal(html.children.find((n) => n.id === 'vuarbit-realtime'), undefined);
 
-  // In freeze mode when enabled=true after an Esc exit (!freezeActive), toggle-enabled
-  // must stay enabled=true and start a capture rather than silently disabling.
+  // Neutral settings in Freeze mode must refuse to freeze a blank passthrough frame.
+  let neutralCapResp = null;
   msgListeners[0](
-    { kind: 'vuarbit', type: 'apply', settings: { enabled: true, mode: 'freeze' } },
+    { kind: 'vuarbit', type: 'capture', settings: { enabled: true, mode: 'freeze' } },
+    {},
+    (r) => { neutralCapResp = r; },
+  );
+  assert.equal(neutralCapResp && neutralCapResp.ok, false);
+  assert.equal(neutralCapResp && neutralCapResp.error, 'neutral');
+  assert.equal(html.style.cursor, '', 'neutral capture refusal must not leave progress cursor');
+
+  // In freeze mode when enabled=true after an Esc exit (!freezeActive) with an active condition,
+  // toggle-enabled must stay enabled=true and start a capture rather than silently disabling.
+  msgListeners[0](
+    { kind: 'vuarbit', type: 'apply', settings: { enabled: true, mode: 'freeze', glaucoma: 0.65 } },
     {},
     () => {},
   );
@@ -535,6 +593,16 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
   assert.equal(getStored().vuarbit.enabled, true, 'picking preset in freeze mode must auto-enable');
   assert.equal(getStored().vuarbit.acuityLoss, 0.77);
   assert.equal(hudDipRow.style.display, '', 'diplopia slider must be visible in freeze mode');
+  assert.equal(hudOscRow.style.display, '', 'oscillopsia toggle must be visible in freeze mode');
+  assert.ok(
+    hud.shadowRoot.querySelector('[data-key="preset"]').children.some((o) => o.value === 'diplopia_mln'),
+    'diplopia_mln preset must be available in freeze mode',
+  );
+
+  // Starting capture shows Freezing… pill & progress cursor; Esc / exitFreeze cleans them up
+  const freezingPill = html.children.find((n) => n.id === 'vuarbit-freezing');
+  assert.ok(freezingPill && freezingPill.popoverOpen, 'Freezing… pill must show in Top Layer during capture init');
+  assert.equal(html.style.cursor, 'progress', 'cursor must switch to progress while freezing');
 
   const asyncCap = msgListeners[0](
     {
@@ -547,9 +615,326 @@ test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work and rest
     () => {},
   );
   assert.equal(asyncCap, true, 'captureIfNotFrozen in uncaptured freeze mode must trigger async capture');
+
+  // Closing HUD then pressing Esc aborts in-flight capture and cleans up Freezing… pill + cursor
+  msgListeners[0]({ kind: 'vuarbit', type: 'command', command: 'toggle-hud' }, {}, () => {});
+  for (const fn of docListeners.keydown || []) fn({ key: 'Escape' });
+  assert.equal(freezingPill.popoverOpen, false, 'Esc abort must hide Freezing… pill');
+  assert.equal(html.style.cursor, '', 'Esc abort must restore document cursor');
+
+  // Toggling Vision Overlay ON in HUD while in Freeze mode with an active condition triggers capture
+  msgListeners[0]({ kind: 'vuarbit', type: 'command', command: 'toggle-hud' }, {}, () => {});
+  msgListeners[0](
+    { kind: 'vuarbit', type: 'apply', settings: { enabled: false, mode: 'freeze', glaucoma: 0.65 } },
+    {},
+    () => {},
+  );
+  const hudEnabledCb = hud.shadowRoot.querySelector('[data-key="enabled"]');
+  hudEnabledCb.checked = true;
+  hudEnabledCb.dispatch('change');
+  assert.equal(html.style.cursor, 'progress', 'toggling HUD Vision Overlay ON in Freeze mode must start capture');
+
+  // Switching HUD mode from Realtime -> Freeze while active & non-neutral immediately triggers capture
+  msgListeners[0](
+    { kind: 'vuarbit', type: 'apply', settings: { enabled: true, mode: 'realtime', cataract: 0.68 } },
+    {},
+    () => {},
+  );
+  assert.equal(html.style.cursor, '', 'switching to Realtime must clear progress cursor');
+  const hudFreezeRadio = hud.shadowRoot.querySelector('input[name="hud-mode"][value="freeze"]');
+  const hudRtRadio = hud.shadowRoot.querySelector('input[name="hud-mode"][value="realtime"]');
+  hudRtRadio.checked = false;
+  hudFreezeRadio.checked = true;
+  hudFreezeRadio.dispatch('change');
+  assert.equal(html.style.cursor, 'progress', 'switching HUD Realtime -> Freeze while active must start capture');
+
+  // Resuming a paused site in HUD while in Freeze mode with an active condition triggers capture
+  pauseBtn.dispatch('click'); // pause
+  assert.equal(html.style.cursor, '', 'pausing site must abort capture & clear cursor');
+  pauseBtn.dispatch('click'); // resume
+  assert.equal(html.style.cursor, 'progress', 'resuming site in Freeze mode must immediately start capture');
 });
 
-test('background.js works in both Chromium SW and Firefox event page & updates ON/II badge', () => {
+await test('Freeze mode drives 3.8 Hz infantile nystagmus for Achromatopsia and shows persistent Frozen pill', async () => {
+  const { sandbox, html, topLayer, msgListeners } = createMockDomEnv({ enabled: false });
+  const uniforms = {};
+  let maxMlnOffset = 0;
+  let maxMlnVel = 0;
+  const rafQueue = [];
+  let nowMs = 100;
+  sandbox.performance = { now: () => nowMs };
+  sandbox.requestAnimationFrame = (fn) => {
+    rafQueue.push(fn);
+    return rafQueue.length;
+  };
+  sandbox.fetch = async () => ({ ok: true, text: async () => read('vision.frag.glsl') });
+
+  const mockGl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, TEXTURE0: 10, TEXTURE1: 11, TEXTURE2: 12, TEXTURE3: 13,
+    TEXTURE_2D: 14, TEXTURE_MIN_FILTER: 15, TEXTURE_MAG_FILTER: 16, TEXTURE_WRAP_S: 17, TEXTURE_WRAP_T: 18,
+    LINEAR: 19, NEAREST: 20, CLAMP_TO_EDGE: 21, RGBA: 22, SRGB8_ALPHA8: 23, UNSIGNED_BYTE: 24,
+    FRAMEBUFFER: 25, COLOR_ATTACHMENT0: 26, FRAMEBUFFER_COMPLETE: 27, TRIANGLE_STRIP: 28,
+    UNPACK_FLIP_Y_WEBGL: 29,
+    createShader: () => ({}), shaderSource() {}, compileShader() {}, getShaderParameter: () => true,
+    createProgram: () => ({}), attachShader() {}, bindAttribLocation() {}, linkProgram() {},
+    getProgramParameter: () => true, useProgram() {}, createBuffer: () => ({}), bindBuffer() {},
+    bufferData() {}, enableVertexAttribArray() {}, vertexAttribPointer() {},
+    createTexture: () => ({}), activeTexture() {}, bindTexture() {}, texParameteri() {}, texImage2D() {},
+    createFramebuffer: () => ({}), bindFramebuffer() {}, framebufferTexture2D() {},
+    checkFramebufferStatus: () => 27, viewport() {}, pixelStorei() {}, drawArrays() {},
+    getUniformLocation: (_p, name) => name,
+    uniform1i(loc, v) { uniforms[loc] = v; },
+    uniform1f(loc, v) {
+      uniforms[loc] = v;
+      if (loc === 'uMlnVelUV') maxMlnVel = Math.max(maxMlnVel, Math.abs(v));
+    },
+    uniform2f(loc, x, y) {
+      uniforms[loc] = [x, y];
+      if (loc === 'uMlnOffsetUV') maxMlnOffset = Math.max(maxMlnOffset, Math.abs(x));
+    },
+  };
+
+  const origCreate = sandbox.document.createElement;
+  sandbox.document.createElement = (tag) => {
+    const n = origCreate(tag);
+    if (tag === 'canvas') n.getContext = (type) => (type === 'webgl2' ? mockGl : null);
+    return n;
+  };
+
+  const createdImages = [];
+  sandbox.Image = class MockImage {
+    constructor() {
+      this.width = 1280;
+      this.height = 800;
+      createdImages.push(this);
+    }
+    set src(v) {
+      this._src = v;
+      queueMicrotask(() => { if (this.onload) this.onload(); });
+    }
+  };
+
+  sandbox.chrome.runtime.sendMessage = (_msg, cb) => {
+    cb({ dataUrl: 'data:image/png;base64,AA==' });
+  };
+
+  const glErrors = [];
+  sandbox.console = { log: () => {}, warn: (...a) => glErrors.push(a.join(' ')), error: (...a) => glErrors.push(a.join(' ')) };
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(read('shared.js'), ctx);
+  vm.runInContext(read('content.js'), ctx);
+
+  let capDone = null;
+  msgListeners[0](
+    {
+      kind: 'vuarbit',
+      type: 'capture',
+      settings: { enabled: true, mode: 'freeze', cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.54 },
+    },
+    {},
+    (r) => { capDone = r; },
+  );
+
+  // Flush initGL promise + two rAFs for waitTwoFrames + captureVisibleTab + Image.onload + renderLoop tick
+  for (let i = 0; i < 6; i++) {
+    await new Promise((r) => setImmediate(r));
+    const batch = rafQueue.splice(0, rafQueue.length);
+    for (const fn of batch) {
+      nowMs += 65;
+      fn(nowMs);
+    }
+    await new Promise((r) => setImmediate(r));
+  }
+
+  assert.equal(glErrors.length, 0, `unexpected errors: ${glErrors.join('; ')}`);
+  assert.equal(capDone && capDone.ok, true, `achromatopsia freeze capture must succeed (got ${JSON.stringify(capDone)})`);
+  assert.ok(maxMlnOffset > 0.004,
+    `achromatopsia freeze must drive non-zero uMlnOffsetUV peak, got ${maxMlnOffset}`);
+  assert.ok(maxMlnVel > 0.005, `achromatopsia freeze must drive uMlnVelUV > 0, got ${maxMlnVel}`);
+  const pill = html.children.find((n) => n.id === 'vuarbit-freezing');
+  const canvas = html.children.find((n) => n.id === 'vuarbit-overlay');
+  assert.ok(pill && pill.popoverOpen, 'Frozen status pill must remain visible while frozen');
+  assert.ok(topLayer.indexOf(pill) > topLayer.indexOf(canvas), 'Frozen pill must stack above freeze canvas');
+  const pillTextNode = pill.shadowRoot.children[1].children[1];
+  assert.equal(pillTextNode.textContent, 'Achromatopsia (Monochrome) · Frozen · Click or Esc to exit');
+
+  // Updating sliders while frozen updates the pill label live without exiting Freeze
+  msgListeners[0](
+    {
+      kind: 'vuarbit',
+      type: 'apply',
+      settings: { enabled: true, mode: 'freeze', cvdType: 'achromatopsia', cvdSeverity: 1, acuityLoss: 0.54, glaucoma: 0.3 },
+    },
+    {},
+    () => {},
+  );
+  assert.equal(pillTextNode.textContent, 'Custom · Frozen · Click or Esc to exit');
+});
+
+await test('popup.js populates Realtime Freeze-only optgroup, guards neutral capture, and triggers capture on toggle ON', () => {
+  const byId = new Map();
+  const docListeners = {};
+  const sentMessages = [];
+  let stored = { vuarbit: { enabled: false, mode: 'freeze' } };
+
+  let popupDoc = null;
+  function makeEl(tag, id = '') {
+    const el = {
+      tagName: tag.toUpperCase(),
+      get ownerDocument() { return popupDoc; },
+      id,
+      type: '',
+      name: '',
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      label: '',
+      textContent: '',
+      style: { display: '' },
+      classList: { toggle() {} },
+      children: [],
+      parentElement: null,
+      listeners: {},
+      appendChild(c) {
+        c.parentElement = this;
+        this.children.push(c);
+        return c;
+      },
+      replaceChildren(...items) {
+        this.children = [];
+        for (const it of items) this.appendChild(it);
+      },
+      querySelector(sel) {
+        if (sel === 'output') return this.children.find((c) => c.tagName === 'OUTPUT') || null;
+        return null;
+      },
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+      dispatch(type) { for (const fn of this.listeners[type] || []) fn({ target: this }); },
+    };
+    if (id) byId.set(id, el);
+    return el;
+  }
+
+  for (const id of [
+    'reset', 'masterToggle', 'enabledBadge', 'siteBar', 'siteHost', 'pauseSite',
+    'preset', 'cvdType', 'freezeOnly', 'realtimeOnly', 'astigAxisRow', 'capture', 'status',
+  ]) {
+    makeEl(id === 'preset' || id === 'cvdType' ? 'select' : 'div', id);
+  }
+  const enabledEl = makeEl('input', 'enabled'); enabledEl.type = 'checkbox';
+  const oscEl = makeEl('input', 'oscillopsia'); oscEl.type = 'checkbox';
+  const modeFreeze = makeEl('input'); modeFreeze.type = 'radio'; modeFreeze.name = 'mode'; modeFreeze.value = 'freeze'; modeFreeze.checked = true;
+  const modeRt = makeEl('input'); modeRt.type = 'radio'; modeRt.name = 'mode'; modeRt.value = 'realtime';
+  const rangeIds = [
+    'acuityLoss', 'glaucoma', 'amd', 'cataract', 'dr', 'rp',
+    'albinism', 'floaters', 'cvdSeverity', 'diplopia', 'astigmatismD', 'astigmatismAxis',
+  ];
+  const allInputs = [enabledEl, oscEl, modeFreeze, modeRt, byId.get('preset'), byId.get('cvdType')];
+  for (const id of rangeIds) {
+    const row = makeEl('label');
+    const inp = makeEl('input', id);
+    inp.type = 'range';
+    inp.value = id === 'astigmatismAxis' ? '90' : '0';
+    const out = makeEl('output');
+    row.appendChild(inp);
+    row.appendChild(out);
+    allInputs.push(inp);
+  }
+
+  popupDoc = {
+    createElement: (t) => makeEl(t),
+    getElementById: (id) => byId.get(id) || null,
+    querySelector: (sel) => {
+      if (sel === 'input[name=mode]:checked') return modeRt.checked ? modeRt : modeFreeze;
+      if (sel === 'input[name=mode][value="freeze"]') return modeFreeze;
+      if (sel === 'input[name=mode][value="realtime"]') return modeRt;
+      return null;
+    },
+    querySelectorAll: () => allInputs,
+    addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
+  };
+
+  const sandbox = {
+    document: popupDoc,
+    URL,
+    setTimeout: (fn) => { fn(); return 1; },
+    clearTimeout() {},
+    chrome: {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get: (_k, cb) => cb(stored),
+          set: (o) => { stored = { ...stored, ...o }; },
+        },
+        onChanged: { addListener() {} },
+      },
+      tabs: {
+        query: (_q, cb) => cb([{ id: 7, url: 'https://en.wikipedia.org/wiki/Diplopia' }]),
+        sendMessage: (_id, payload, cb) => { sentMessages.push(payload); cb({ ok: true }); },
+      },
+      scripting: { executeScript: (_o, cb) => cb() },
+    },
+  };
+
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(read('shared.js'), ctx);
+  vm.runInContext(read('popup.js'), ctx);
+  for (const fn of docListeners.DOMContentLoaded || []) fn();
+
+  // Neutral capture click refused with hint and zero messages sent
+  byId.get('capture').dispatch('click');
+  assert.equal(sentMessages.length, 0, 'neutral popup capture must not message tab');
+  assert.ok(byId.get('status').textContent.includes('Pick a preset'));
+
+  // Switching to Realtime puts diplopia_mln disabled inside Freeze mode only optgroup
+  modeFreeze.checked = false;
+  modeRt.checked = true;
+  modeRt.dispatch('change');
+  const rtChildren = byId.get('preset').children;
+  const grp = rtChildren.find((c) => c.tagName === 'OPTGROUP' && c.label === 'Freeze mode only');
+  assert.ok(grp && grp.children.some((o) => o.value === 'diplopia_mln' && o.disabled));
+
+  // Switching back to Freeze, setting glaucoma, and toggling Vision Overlay ON sends captureIfNotFrozen
+  modeRt.checked = false;
+  modeFreeze.checked = true;
+  modeFreeze.dispatch('change');
+  byId.get('glaucoma').value = '65';
+  sentMessages.length = 0;
+  enabledEl.checked = true;
+  enabledEl.dispatch('change');
+  assert.equal(sentMessages[0] && sentMessages[0].captureIfNotFrozen, true,
+    'toggling Vision Overlay ON in Freeze mode with active condition must capture');
+
+  // Switching Realtime -> Freeze while enabled & non-neutral immediately sends captureIfNotFrozen
+  modeFreeze.checked = false;
+  modeRt.checked = true;
+  modeRt.dispatch('change');
+  sentMessages.length = 0;
+  modeRt.checked = false;
+  modeFreeze.checked = true;
+  modeFreeze.dispatch('change');
+  assert.equal(sentMessages[0] && sentMessages[0].captureIfNotFrozen, true,
+    'switching popup Realtime -> Freeze while active must immediately capture');
+
+  // Pausing then resuming site in Freeze mode triggers captureIfNotFrozen on resume only
+  sentMessages.length = 0;
+  byId.get('pauseSite').dispatch('click'); // pause
+  assert.ok(!sentMessages[0].captureIfNotFrozen, 'pausing site must not capture');
+  sentMessages.length = 0;
+  byId.get('pauseSite').dispatch('click'); // resume
+  assert.equal(sentMessages[0] && sentMessages[0].captureIfNotFrozen, true,
+    'resuming paused site in Freeze mode must immediately capture');
+
+  // Clicking Reset sends exitFreeze: true
+  sentMessages.length = 0;
+  byId.get('reset').dispatch('click');
+  assert.equal(sentMessages[0] && sentMessages[0].exitFreeze, true, 'Reset must exit Freeze');
+});
+
+await test('background.js works in both Chromium SW and Firefox event page & updates ON/II badge', () => {
   for (const hasImportScripts of [true, false]) {
     const badges = [];
     let storageChanged = null;
@@ -599,7 +984,7 @@ test('background.js works in both Chromium SW and Firefox event page & updates O
   }
 });
 
-test('vision.frag.patch cleanly reproduces vision.frag.glsl from upstream ../vuarbit', () => {
+await test('vision.frag.patch cleanly reproduces vision.frag.glsl from upstream ../vuarbit', () => {
   const upstream = path.resolve(ROOT, '../vuarbit/src/shaders/vision.frag.glsl');
   if (!fs.existsSync(upstream)) {
     console.log('SKIP: upstream ../vuarbit shader not present');

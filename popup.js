@@ -2,13 +2,15 @@
 
 const {
   DEFAULT_SETTINGS,
-  PRESETS,
   formatSnellen,
   sanitizeSettings,
+  isNeutralSettings,
   applyPreset,
-  detectPresetId,
+  resolvePresetValue,
+  populatePresetSelect,
   extractHost,
   isHostPaused,
+  canFreezeNow,
   toggleHostPaused,
   isInjectableUrl,
 } = globalThis.__vuarbitShared;
@@ -21,6 +23,7 @@ const $ = (id) => document.getElementById(id);
 
 let saveTimer = 0;
 let lastCvdType = 'none';
+let lastPresetMode = '';
 let currentHost = '';
 let currentPausedHosts = [];
 
@@ -29,21 +32,10 @@ function selectedMode() {
   return checked ? checked.value : DEFAULT_SETTINGS.mode;
 }
 
-function populatePresets() {
-  const sel = $('preset');
-  const addOpt = (value, text, disabled = false) => {
-    const o = document.createElement('option');
-    o.value = value;
-    o.textContent = text;
-    if (disabled) {
-      o.disabled = true;
-      o.hidden = true;
-    }
-    sel.appendChild(o);
-  };
-  addOpt('none', 'None (clear)');
-  for (const p of PRESETS) addOpt(p.id, p.label);
-  addOpt('custom', 'Custom', true);
+function populatePresets(mode = selectedMode()) {
+  if (mode === lastPresetMode) return;
+  lastPresetMode = mode;
+  populatePresetSelect($('preset'), mode);
 }
 
 function readSettings(changedId) {
@@ -97,7 +89,8 @@ function writeSettings(raw) {
   lastCvdType = s.cvdType;
   $('oscillopsia').checked = s.oscillopsia;
   for (const k of PCT_SLIDERS) $(k).value = Math.round(s[k] * 100);
-  $('preset').value = detectPresetId(s);
+  populatePresets(s.mode);
+  $('preset').value = resolvePresetValue(s, s.mode);
   syncOutputs(s);
   syncModeVisibility();
   syncSiteBar(s);
@@ -120,7 +113,10 @@ function syncOutputs(sOpt) {
   if (astOut) astOut.textContent = `${astD.toFixed(2)} D`;
   const axOut = $('astigmatismAxis').parentElement.querySelector('output');
   if (axOut) axOut.textContent = `${$('astigmatismAxis').value}°`;
-  if (sOpt) $('preset').value = detectPresetId(sOpt);
+  if (sOpt) {
+    populatePresets(sOpt.mode);
+    $('preset').value = resolvePresetValue(sOpt, sOpt.mode);
+  }
 }
 
 function syncModeVisibility() {
@@ -179,20 +175,29 @@ function push(changedId, immediate = true, opts = null) {
     saveTimer = setTimeout(() => chrome.storage.local.set({ vuarbit: s }), 120);
   }
 
-  const captureIfNotFrozen = Boolean(opts && opts.captureIfNotFrozen);
+  const captureIfNotFrozen = Boolean(opts && opts.captureIfNotFrozen) ||
+    ((changedId === 'enabled' || changedId === 'mode' || changedId === 'pauseSite') &&
+      canFreezeNow(s, currentHost));
   const payload = { kind: 'vuarbit', type: 'apply', settings: s };
-  if (captureIfNotFrozen) payload.captureIfNotFrozen = true;
+  if (captureIfNotFrozen) {
+    payload.captureIfNotFrozen = true;
+    if (s.mode === 'freeze') $('status').textContent = 'Freezing…';
+  }
   if (opts && opts.exitFreeze) payload.exitFreeze = true;
   sendToTab(payload, (ok, resp) => {
     if (resp && resp.error === 'cancelled') return;
     if (!ok) {
       $('status').textContent = 'Page cannot be filtered: ' + resp;
     } else if (resp && resp.ok === false) {
-      $('status').textContent = 'Capture failed: ' + (resp.error || 'unknown');
+      $('status').textContent = resp.error === 'neutral'
+        ? 'Pick a preset or adjust a slider first.'
+        : 'Capture failed: ' + (resp.error || 'unknown');
     } else if (isHostPaused(s, currentHost)) {
       $('status').textContent = `Paused on ${currentHost}. Click Resume site to re-enable here.`;
     } else if (captureIfNotFrozen && s.mode === 'freeze') {
       $('status').textContent = 'Overlay shown. Click or Esc to exit.';
+    } else if (s.enabled && s.mode === 'freeze' && isNeutralSettings(s)) {
+      $('status').textContent = 'Pick a preset or adjust a slider to freeze.';
     } else {
       $('status').textContent = s.enabled ? '' : 'Overlay is OFF — click Vision Overlay above to activate.';
     }
@@ -214,18 +219,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
   $('preset').addEventListener('change', () => {
     const val = $('preset').value;
-    if (val === 'custom') return;
+    if (val === 'custom' || val === 'none') return;
     const base = readSettings('preset');
-    let next = val === 'none'
-      ? sanitizeSettings({ ...DEFAULT_SETTINGS, enabled: base.enabled, mode: base.mode, pausedHosts: base.pausedHosts })
-      : applyPreset(base, val);
-    const autoFreeze = val !== 'none' && next.mode === 'freeze';
+    let next = applyPreset(base, val);
+    const autoFreeze = next.mode === 'freeze';
     if (autoFreeze) {
       next = sanitizeSettings({ ...next, enabled: true });
       if (isHostPaused(next, currentHost)) next = toggleHostPaused(next, currentHost);
     }
     writeSettings(next);
-    push('preset', true, { captureIfNotFrozen: autoFreeze, exitFreeze: val === 'none' });
+    push('preset', true, { captureIfNotFrozen: autoFreeze });
   });
 
   $('pauseSite').addEventListener('click', () => {
@@ -249,10 +252,15 @@ document.addEventListener('DOMContentLoaded', () => {
     const keepMode = selectedMode();
     const keepEnabled = $('enabled').checked;
     writeSettings({ ...DEFAULT_SETTINGS, mode: keepMode, enabled: keepEnabled, pausedHosts: currentPausedHosts });
-    push('reset', true);
+    push('reset', true, { exitFreeze: true });
   });
 
   $('capture').addEventListener('click', () => {
+    const preview = readSettings('capture');
+    if (isNeutralSettings(preview)) {
+      $('status').textContent = 'Pick a preset or adjust a slider first.';
+      return;
+    }
     $('enabled').checked = true;
     const freezeRadio = document.querySelector('input[name=mode][value="freeze"]');
     if (freezeRadio) freezeRadio.checked = true;
@@ -269,7 +277,7 @@ document.addEventListener('DOMContentLoaded', () => {
     clearTimeout(saveTimer);
     chrome.storage.local.set({ vuarbit: s });
 
-    $('status').textContent = 'Capturing…';
+    $('status').textContent = 'Freezing…';
     sendToTab({ kind: 'vuarbit', type: 'capture', settings: s }, (ok, resp) => {
       if (resp && resp.error === 'cancelled') return;
       if (!ok) {
@@ -279,7 +287,9 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       if (resp && resp.ok === false) {
-        $('status').textContent = 'Capture failed: ' + (resp.error || 'unknown');
+        $('status').textContent = resp.error === 'neutral'
+          ? 'Pick a preset or adjust a slider first.'
+          : 'Capture failed: ' + (resp.error || 'unknown');
         return;
       }
       $('status').textContent = 'Overlay shown. Click or Esc to exit.';
