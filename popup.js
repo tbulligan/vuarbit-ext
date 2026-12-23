@@ -116,15 +116,20 @@ function syncOutputs(sOpt) {
   if (sOpt) {
     populatePresets(sOpt.mode);
     $('preset').value = resolvePresetValue(sOpt, sOpt.mode);
+    const neutral = isNeutralSettings(sOpt);
+    $('capture').disabled = neutral;
+    $('capture').title = neutral ? 'Pick a preset or adjust a slider first' : '';
   }
 }
 
 function syncModeVisibility() {
   const mode = selectedMode();
-  $('freezeOnly').style.display = mode === 'freeze' ? '' : 'none';
+  const isFreeze = mode === 'freeze';
+  $('capture').style.display = isFreeze ? '' : 'none';
+  $('freezeOnly').style.display = isFreeze ? '' : 'none';
   $('realtimeOnly').style.display = mode === 'realtime' ? '' : 'none';
   const astD = parseFloat($('astigmatismD').value) || 0;
-  $('astigAxisRow').style.display = astD > 0 && mode === 'freeze' ? '' : 'none';
+  $('astigAxisRow').style.display = astD > 0 && isFreeze ? '' : 'none';
 }
 
 function activeTab(cb) {
@@ -220,15 +225,9 @@ document.addEventListener('DOMContentLoaded', () => {
   $('preset').addEventListener('change', () => {
     const val = $('preset').value;
     if (val === 'custom' || val === 'none') return;
-    const base = readSettings('preset');
-    let next = applyPreset(base, val);
-    const autoFreeze = next.mode === 'freeze';
-    if (autoFreeze) {
-      next = sanitizeSettings({ ...next, enabled: true });
-      if (isHostPaused(next, currentHost)) next = toggleHostPaused(next, currentHost);
-    }
+    const next = applyPreset(readSettings('preset'), val, currentHost);
     writeSettings(next);
-    push('preset', true, { captureIfNotFrozen: autoFreeze });
+    push('preset', true, { captureIfNotFrozen: next.mode === 'freeze' });
   });
 
   $('pauseSite').addEventListener('click', () => {

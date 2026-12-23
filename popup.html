@@ -33,7 +33,8 @@
                    padding: 4px 8px; font: inherit; }
   select { max-width: 196px; }
   button { cursor: pointer; width: 100%; margin-top: 6px; }
-  button:hover { background: #2d3138; }
+  button:hover:not(:disabled) { background: #2d3138; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
   fieldset { border: 1px solid #3a3e46; border-radius: 8px; margin: 8px 0; padding: 6px 10px; }
   legend { padding: 0 4px; color: #b9b4a8; font-size: 12px; }
   .modes { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 0 0 8px; }
@@ -78,6 +79,8 @@
 <label class="row"><span class="name"><b>Preset</b></span>
   <select id="preset"></select></label>
 
+<button type="button" id="capture" disabled>Capture page now</button>
+
 <fieldset>
   <legend>Refraction &amp; Acuity</legend>
   <label class="row"><span class="name">Acuity / Defocus</span><input type="range" id="acuityLoss" min="0" max="100" step="1"><output></output></label>
@@ -113,7 +116,6 @@
   <legend>Freeze mode (best fidelity)</legend>
   <label class="row"><span class="name">Diplopia</span><input type="range" id="diplopia" min="0" max="100" step="1"><output></output></label>
   <label class="row"><span class="name">Oscillopsia (MLN)</span><input type="checkbox" id="oscillopsia"></label>
-  <button id="capture">Capture page now</button>
   <p class="hint">Runs the full Vuarbit GLSL shader on a captured frame (includes diplopia &amp; nystagmus). Click or press Esc to exit.</p>
 </fieldset>
 

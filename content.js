@@ -1344,7 +1344,8 @@ void main() {
       'input[type=range]{flex:1.25;accent-color:#d9a441;margin:0;}' +
       'output{width:44px;text-align:right;font-variant-numeric:tabular-nums;color:#b9b4a8;font-size:11px;}' +
       'select,button.btn{background:#23262c;color:#e8e6e1;border:1px solid #3a3e46;border-radius:6px;padding:3px 7px;font:inherit;}' +
-      'button.btn{width:100%;margin-top:6px;cursor:pointer;}button.btn:hover{background:#2d3138;}' +
+      'button.btn{width:100%;margin:4px 0 6px;cursor:pointer;}button.btn:hover:not(:disabled){background:#2d3138;}' +
+      'button.btn:disabled{opacity:.45;cursor:not-allowed;}' +
       '.st{min-height:14px;margin-top:5px;font-size:11px;color:#8f97a3;}';
     hudRoot.appendChild(style);
 
@@ -1460,14 +1461,8 @@ void main() {
     presetSel.addEventListener('change', () => {
       const val = presetSel.value;
       if (val === 'custom' || val === 'none') return;
-      let next = applyPreset(settings, val);
-      let shouldCapture = false;
-      if (next.mode === 'freeze') {
-        next = sanitizeSettings({ ...next, enabled: true });
-        const host = getPageHost();
-        if (isHostPaused(next, host)) next = toggleHostPaused(next, host);
-        shouldCapture = !freezeActive;
-      }
+      const next = applyPreset(settings, val, getPageHost());
+      const shouldCapture = next.mode === 'freeze' && !freezeActive;
       settings = next;
       hudLastCvdType = settings.cvdType;
       syncHud();
@@ -1475,6 +1470,25 @@ void main() {
     });
     presetRow.append(presetSpan, presetSel);
     card.appendChild(presetRow);
+
+    const capBtn = document.createElement('button');
+    capBtn.type = 'button';
+    capBtn.className = 'btn';
+    capBtn.dataset.role = 'capture';
+    capBtn.textContent = 'Capture / Freeze now (Alt+Shift+F)';
+    capBtn.addEventListener('click', () => {
+      if (isNeutralSettings(settings)) {
+        if (hudStatusEl) hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
+        return;
+      }
+      let next = sanitizeSettings({ ...settings, enabled: true, mode: 'freeze' });
+      const host = getPageHost();
+      if (isHostPaused(next, host)) next = toggleHostPaused(next, host);
+      settings = next;
+      syncHud();
+      persistAndApply(true, true);
+    });
+    card.appendChild(capBtn);
 
     const makeToggle = (id, labelText) => {
       const l = document.createElement('label');
@@ -1542,24 +1556,9 @@ void main() {
 
     const freezeSec = document.createElement('div');
     freezeSec.className = 'sec';
+    freezeSec.dataset.role = 'freezeSec';
     freezeSec.appendChild(makeSlider('diplopia', 'Diplopia (freeze)', 0, 100, 1));
     freezeSec.appendChild(makeToggle('oscillopsia', 'Oscillopsia (freeze)'));
-    const capBtn = document.createElement('button');
-    capBtn.className = 'btn';
-    capBtn.textContent = 'Capture / Freeze now (Alt+Shift+F)';
-    capBtn.addEventListener('click', () => {
-      if (isNeutralSettings(settings)) {
-        if (hudStatusEl) hudStatusEl.textContent = 'Pick a preset or adjust a slider first.';
-        return;
-      }
-      let next = sanitizeSettings({ ...settings, enabled: true, mode: 'freeze' });
-      const host = getPageHost();
-      if (isHostPaused(next, host)) next = toggleHostPaused(next, host);
-      settings = next;
-      syncHud();
-      persistAndApply(true, true);
-    });
-    freezeSec.appendChild(capBtn);
     card.appendChild(freezeSec);
 
     hudStatusEl = document.createElement('div');
@@ -1622,16 +1621,26 @@ void main() {
     outOf('astigmatismD').textContent = `${s.astigmatismD.toFixed(2)} D`;
     byKey('astigmatismAxis').value = String(s.astigmatismAxis);
     outOf('astigmatismAxis').textContent = `${s.astigmatismAxis}°`;
+    const isFreeze = s.mode === 'freeze';
+    const neutral = isNeutralSettings(s);
+    const capBtn = hudRoot.querySelector('[data-role="capture"]');
+    if (capBtn) {
+      capBtn.style.display = isFreeze ? '' : 'none';
+      capBtn.disabled = neutral;
+      capBtn.title = neutral ? 'Pick a preset or adjust a slider first' : '';
+    }
+    const freezeSec = hudRoot.querySelector('[data-role="freezeSec"]');
+    if (freezeSec) freezeSec.style.display = isFreeze ? '' : 'none';
     const axisRow = hudRoot.querySelector('[data-row="astigmatismAxis"]');
-    if (axisRow) axisRow.style.display = s.astigmatismD > 0 && s.mode === 'freeze' ? '' : 'none';
+    if (axisRow) axisRow.style.display = s.astigmatismD > 0 && isFreeze ? '' : 'none';
     const dipRow = hudRoot.querySelector('[data-row="diplopia"]');
-    if (dipRow) dipRow.style.display = s.mode === 'freeze' ? '' : 'none';
+    if (dipRow) dipRow.style.display = isFreeze ? '' : 'none';
     const oscRow = hudRoot.querySelector('[data-row="oscillopsia"]');
-    if (oscRow) oscRow.style.display = s.mode === 'freeze' ? '' : 'none';
+    if (oscRow) oscRow.style.display = isFreeze ? '' : 'none';
     if (hudStatusEl && !capturing && !freezeActive) {
       if (paused) hudStatusEl.textContent = `Paused on ${host}. Click Resume to re-enable here.`;
       else if (!s.enabled) hudStatusEl.textContent = 'Overlay is OFF — toggle ON above or Alt+Shift+V.';
-      else if (s.mode === 'freeze' && isNeutralSettings(s)) hudStatusEl.textContent = 'Pick a preset or adjust a slider to freeze.';
+      else if (isFreeze && neutral) hudStatusEl.textContent = 'Pick a preset or adjust a slider to freeze.';
       else hudStatusEl.textContent = '';
     }
   }

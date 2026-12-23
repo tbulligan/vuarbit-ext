@@ -230,15 +230,16 @@
     };
   }
 
-  function applyPreset(current, presetId) {
+  function applyPreset(current, presetId, host = '') {
     const preset = PRESETS.find((p) => p.id === presetId);
     if (!preset) return sanitizeSettings(current);
     const base = sanitizeSettings(current);
+    const h = String(host || '').trim().toLowerCase();
     return sanitizeSettings({
       ...DEFAULT_SETTINGS,
-      enabled: base.enabled,
+      enabled: true,
       mode: preset.freezeOnly ? 'freeze' : base.mode,
-      pausedHosts: base.pausedHosts,
+      pausedHosts: h ? base.pausedHosts.filter((x) => x !== h) : base.pausedHosts,
       ...preset.values,
     });
   }

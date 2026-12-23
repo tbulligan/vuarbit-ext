@@ -2,10 +2,6 @@
 
 ## Store release
 
-- [x] Chrome Web Store listing submitted (2026-12-20); in review —
-  broad-host-permissions in-depth review expected, keep `<all_urls>`.
-- [ ] Watch for CWS review outcome; respond from the submission kit
-  (single-purpose text and per-permission justifications are drafted).
 - [ ] Edge Add-ons: deferred — Partner Center requires a customer-visible
   address; revisit only with a correspondence/virtual business address.
   Package, tile, copy, and privacy URL are ready to reuse.

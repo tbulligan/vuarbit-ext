@@ -142,12 +142,18 @@ await test('shared.js clinical math: Snellen acuity, sawtooth MLN, sanitizeSetti
   // Clinical presets round-trip & per-site pause helpers
   assert.equal(sh.detectPresetId(sh.DEFAULT_SETTINGS), 'none');
   for (const p of sh.PRESETS) {
-    const applied = sh.applyPreset({ enabled: true, mode: 'realtime', pausedHosts: ['example.com'] }, p.id);
+    const applied = sh.applyPreset({ enabled: false, mode: 'realtime', pausedHosts: ['example.com'] }, p.id);
     assert.equal(applied.enabled, true);
     assert.equal(applied.mode, p.freezeOnly ? 'freeze' : 'realtime');
     assert.deepEqual([...applied.pausedHosts], ['example.com']);
     assert.equal(sh.detectPresetId(applied), p.id, `detectPresetId failed for ${p.id}`);
   }
+  const unpaused = sh.applyPreset({ enabled: false, pausedHosts: ['example.com', 'other.com'] }, 'cataract', 'EXAMPLE.COM');
+  assert.equal(unpaused.enabled, true);
+  assert.deepEqual([...unpaused.pausedHosts], ['other.com']);
+  const unknownPreset = sh.applyPreset({ enabled: false, pausedHosts: ['example.com'] }, 'bogus', 'example.com');
+  assert.equal(unknownPreset.enabled, false);
+  assert.deepEqual([...unknownPreset.pausedHosts], ['example.com']);
   assert.equal(sh.isNeutralSettings(sh.DEFAULT_SETTINGS), true);
   assert.equal(sh.isNeutralSettings({ cvdType: 'none', cvdSeverity: 0.8 }), true);
   assert.equal(sh.isNeutralSettings({ glaucoma: 0.2 }), false);
@@ -444,6 +450,10 @@ await test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work an
   assert.equal(hudDipRow.style.display, 'none', 'diplopia slider must stay hidden in realtime mode');
   const hudOscRow = hud.shadowRoot.querySelector('[data-row="oscillopsia"]');
   assert.equal(hudOscRow.style.display, 'none', 'oscillopsia toggle must stay hidden in realtime mode');
+  const hudCapBtn = hud.shadowRoot.querySelector('[data-role="capture"]');
+  assert.equal(hudCapBtn.style.display, 'none', 'HUD capture button must stay hidden in realtime mode');
+  const hudFreezeSec = hud.shadowRoot.querySelector('[data-role="freezeSec"]');
+  assert.equal(hudFreezeSec.style.display, 'none', 'HUD freeze section must stay hidden in realtime mode');
   const hudPresetOptsRt = hud.shadowRoot.querySelector('[data-key="preset"]').children;
   assert.ok(!hudPresetOptsRt.some((o) => o.value === 'diplopia_mln'), 'diplopia_mln must not be a top-level enabled option in realtime mode');
   const freezeGrp = hudPresetOptsRt.find((o) => o.tagName === 'OPTGROUP' && o.label === 'Freeze mode only');
@@ -596,14 +606,31 @@ await test('Realtime mode, fullscreen Top-Layer promotion, HUD & hotkeys work an
   msgListeners[0]({ kind: 'vuarbit', type: 'command', command: 'toggle-enabled' }, {}, () => {});
   assert.equal(getStored().vuarbit.enabled, true, 'toggle-enabled in dismissed freeze mode must capture, not disable');
 
+  // Selecting any preset with Vision Overlay OFF in Realtime mode auto-enables and unpauses site.
+  msgListeners[0](
+    { kind: 'vuarbit', type: 'apply', settings: { enabled: false, mode: 'realtime', pausedHosts: ['www.youtube.com'] } },
+    {},
+    () => {},
+  );
+  presetEl.value = 'cataract';
+  presetEl.dispatch('change');
+  assert.equal(getStored().vuarbit.enabled, true, 'picking preset in realtime mode must auto-enable');
+  assert.equal(getStored().vuarbit.cataract, 0.68);
+  assert.ok(!getStored().vuarbit.pausedHosts.includes('www.youtube.com'), 'picking preset in realtime mode must unpause current site');
+  assert.ok(html.children.find((n) => n.id === 'vuarbit-realtime'), 'picking preset in realtime mode must mount realtime overlay');
+
   // Selecting any preset in Freeze mode (via HUD or apply captureIfNotFrozen) auto-enables and freezes.
   msgListeners[0](
     { kind: 'vuarbit', type: 'apply', settings: { enabled: false, mode: 'freeze' } },
     {},
     () => {},
   );
+  assert.equal(hudCapBtn.style.display, '', 'HUD capture button must be visible in freeze mode');
+  assert.equal(hudCapBtn.disabled, true, 'HUD capture button must be disabled when neutral');
   presetEl.value = 'low_vision';
   presetEl.dispatch('change');
+  assert.equal(hudCapBtn.disabled, false, 'HUD capture button must enable once condition is active');
+  assert.equal(hudFreezeSec.style.display, '', 'HUD freeze section must be visible in freeze mode');
   assert.equal(getStored().vuarbit.enabled, true, 'picking preset in freeze mode must auto-enable');
   assert.equal(getStored().vuarbit.acuityLoss, 0.77);
   assert.equal(hudDipRow.style.display, '', 'diplopia slider must be visible in freeze mode');
@@ -898,18 +925,43 @@ await test('popup.js populates Realtime Freeze-only optgroup, guards neutral cap
   vm.runInContext(read('popup.js'), ctx);
   for (const fn of docListeners.DOMContentLoaded || []) fn();
 
-  // Neutral capture click refused with hint and zero messages sent
+  // Neutral capture click refused with hint and zero messages sent; button disabled when neutral
+  assert.equal(byId.get('capture').disabled, true, 'popup capture button must be disabled when neutral');
+  assert.equal(byId.get('capture').style.display, '', 'popup capture button must be visible in freeze mode');
   byId.get('capture').dispatch('click');
   assert.equal(sentMessages.length, 0, 'neutral popup capture must not message tab');
   assert.ok(byId.get('status').textContent.includes('Pick a preset'));
 
-  // Switching to Realtime puts diplopia_mln disabled inside Freeze mode only optgroup
+  // popup.html places #capture directly below #preset and above fieldsets
+  const popupHtml = read('popup.html');
+  const presetPos = popupHtml.indexOf('id="preset"');
+  const capturePos = popupHtml.indexOf('id="capture"');
+  const firstFieldsetPos = popupHtml.indexOf('<fieldset>');
+  assert.ok(presetPos > 0 && capturePos > presetPos && capturePos < firstFieldsetPos,
+    'popup.html must place #capture directly below #preset and above sliders');
+
+  // Switching to Realtime puts diplopia_mln disabled inside Freeze mode only optgroup and hides #capture
   modeFreeze.checked = false;
   modeRt.checked = true;
   modeRt.dispatch('change');
+  assert.equal(byId.get('capture').style.display, 'none', 'popup capture button must hide in realtime mode');
   const rtChildren = byId.get('preset').children;
   const grp = rtChildren.find((c) => c.tagName === 'OPTGROUP' && c.label === 'Freeze mode only');
   assert.ok(grp && grp.children.some((o) => o.value === 'diplopia_mln' && o.disabled));
+
+  // Selecting a preset in Realtime while OFF auto-enables Vision Overlay without capturing
+  byId.get('pauseSite').dispatch('click'); // pause en.wikipedia.org while OFF
+  sentMessages.length = 0;
+  byId.get('preset').value = 'cataract';
+  byId.get('preset').dispatch('change');
+  assert.equal(enabledEl.checked, true, 'picking preset in realtime popup must switch Vision Overlay ON');
+  assert.equal(byId.get('capture').disabled, false, 'popup capture button must enable once preset is active');
+  assert.equal(sentMessages[0] && sentMessages[0].settings.enabled, true);
+  assert.ok(!sentMessages[0].captureIfNotFrozen, 'picking preset in realtime popup must not trigger freeze capture');
+  assert.ok(!sentMessages[0].settings.pausedHosts.includes('en.wikipedia.org'),
+    'picking preset in realtime popup must unpause current site');
+  enabledEl.checked = false;
+  enabledEl.dispatch('change');
 
   // Switching back to Freeze, setting glaucoma, and toggling Vision Overlay ON sends captureIfNotFrozen
   modeRt.checked = false;
