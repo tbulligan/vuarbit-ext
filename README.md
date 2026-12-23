@@ -1,5 +1,8 @@
 # Vuarbit Vision Overlay (browser extension)
 
+[![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-Install-4285F4?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/vuarbit-vision-overlay/becncnncemhmmkcilhfbjepelccnllil)
+[![Vuarbit Web & VR](https://img.shields.io/badge/Vuarbit-Live_Simulator-brightgreen?logo=googlechrome&logoColor=white)](https://vuarbit.bulligan.com/)
+
 Simulate low-vision conditions on **any web page** (including fullscreen video
 such as YouTube), using the optics engine from
 [Vuarbit](https://vuarbit.bulligan.com). Separate repo on purpose: it is never
@@ -37,6 +40,10 @@ Remappable at `chrome://extensions/shortcuts` (or `edge://extensions/shortcuts`)
   CVD sets `filter` on `<body>` (or `document.fullscreenElement` in fullscreen),
   which changes containing-block behaviour for `position: fixed` elements inside
   the page.
+
+## Install
+
+Install directly from the [Chrome Web Store](https://chromewebstore.google.com/detail/vuarbit-vision-overlay/becncnncemhmmkcilhfbjepelccnllil) (works in Chrome, Edge, and other Chromium browsers).
 
 ## Load unpacked (Edge or Chrome)
 
